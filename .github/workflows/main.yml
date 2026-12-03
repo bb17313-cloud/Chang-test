@@ -1,39 +1,143 @@
-name: Saudi Momentum Bot
+name: Stock Finviz & SEC Radar
 
 on:
   schedule:
-    # كل 5 دقائق
-    - cron: "*/5 * * * *"
+    # تغطية نافذة السوق الأمريكي (03:55 إلى 20:05 بتوقيت نيويورك) عبر الصيف والشتاء
+    - cron: '*/5 7-23 * * 1-5'
+    - cron: '*/5 0-2 * * 2-6'
+
   workflow_dispatch:
+    inputs:
+      force_run:
+        description: "تشغيل حتى لو كان السوق مغلقاً حالياً"
+        required: false
+        type: boolean
+        default: true
+      session_override:
+        description: "تحديد الجلسة يدوياً (أو اتركه AUTO للتحديد التلقائي)"
+        required: false
+        type: choice
+        default: "AUTO"
+        options:
+          - "AUTO"
+          - "PRE_MARKET"
+          - "REGULAR"
+          - "AFTER_HOURS"
 
 concurrency:
-  group: saudi-momentum-bot
+  group: stock-radar
   cancel-in-progress: false
 
-jobs:
-  run:
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v4
+permissions:
+  actions: write
+  contents: read
 
-      - name: Cache seen file
+jobs:
+  run-radar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    steps:
+      - name: Check US Market Hours & Session
+        id: market_check
+        env:
+          FORCE_RUN: ${{ inputs.force_run }}
+          SESSION_OVERRIDE: ${{ inputs.session_override }}
+        run: |
+          python3 - <<'EOF'
+          import datetime, os
+          from zoneinfo import ZoneInfo
+
+          ny_tz = ZoneInfo("America/New_York")
+          now_ny = datetime.datetime.now(ny_tz)
+          weekday = now_ny.weekday()  # 0=Mon .. 4=Fri
+          current_time = now_ny.time()
+
+          early_start = datetime.time(3, 40)
+          pre_start = datetime.time(3, 55)
+          reg_start = datetime.time(9, 30)
+          after_start = datetime.time(16, 0)
+          market_close = datetime.time(20, 5)
+
+          is_market_window = (weekday < 5) and (early_start <= current_time <= market_close)
+          force_run = os.environ.get("FORCE_RUN", "false").lower() == "true"
+          override = (os.environ.get("SESSION_OVERRIDE") or "AUTO").strip().upper()
+
+          if pre_start <= current_time < reg_start:
+              detected_session = "PRE_MARKET"
+          elif reg_start <= current_time < after_start:
+              detected_session = "REGULAR"
+          elif after_start <= current_time <= market_close:
+              detected_session = "AFTER_HOURS"
+          else:
+              detected_session = "CLOSED"
+
+          session = override if override in {"PRE_MARKET", "REGULAR", "AFTER_HOURS"} else detected_session
+          should_run = is_market_window or force_run
+
+          if should_run:
+              run_end = now_ny.replace(hour=20, minute=10, second=0, microsecond=0)
+              remaining = int((run_end - now_ny).total_seconds())
+              if is_market_window and remaining > 60:
+                  max_run = max(60, min(20400, remaining))
+              else:
+                  max_run = 3600
+          else:
+              max_run = 0
+
+          ny_time_str = now_ny.strftime("%Y-%m-%d %H:%M:%S %Z")
+          ny_date_str = now_ny.strftime("%Y-%m-%d")
+
+          print(f"NY Time: {ny_time_str} | Session: {session} | Should Run: {should_run} | Run Seconds: {max_run}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"should_run={str(should_run).lower()}\n")
+              f.write(f"session={session}\n")
+              f.write(f"max_run={max_run}\n")
+              f.write(f"ny_date={ny_date_str}\n")
+          EOF
+
+      - name: Checkout Repository
+        if: steps.market_check.outputs.should_run == 'true'
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        if: steps.market_check.outputs.should_run == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Restore Radar State
+        if: steps.market_check.outputs.should_run == 'true'
         uses: actions/cache@v4
         with:
-          path: seen_saudi.json
-          key: seen-saudi-${{ github.run_id }}
+          path: radar_state.json
+          key: radar-state-${{ steps.market_check.outputs.ny_date }}-${{ steps.market_check.outputs.session }}-${{ github.run_number }}
           restore-keys: |
-            seen-saudi-
+            radar-state-${{ steps.market_check.outputs.ny_date }}-${{ steps.market_check.outputs.session }}-
+            radar-state-${{ steps.market_check.outputs.ny_date }}-
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
+      - name: Install Dependencies
+        if: steps.market_check.outputs.should_run == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests pytz yfinance deep-translator
 
-      - name: Install dependencies
-        run: pip install requests tradingview-screener
-
-      - name: Run bot
+      - name: Run Radar Script
+        if: steps.market_check.outputs.should_run == 'true'
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
-        run: python main.py
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
+          ENABLE_AI_ANALYSIS: ${{ vars.ENABLE_AI_ANALYSIS || 'true' }}
+          AI_MAX_ALERTS_PER_CYCLE: ${{ vars.AI_MAX_ALERTS_PER_CYCLE || '5' }}
+          AI_MIN_JUMP_PCT: ${{ vars.AI_MIN_JUMP_PCT || '3.0' }}
+          SEC_USER_AGENT: ${{ vars.SEC_USER_AGENT || 'StockRadarBot/1.1 (contact@stockradar.com)' }}
+          RADAR_STATE_FILE: radar_state.json
+          RADAR_SESSION: ${{ steps.market_check.outputs.session }}
+          RADAR_INTERVAL_SECONDS: "180"
+          RADAR_MAX_RUN_SECONDS: ${{ steps.market_check.outputs.max_run || '3600' }}
+          RADAR_CYCLE_BUFFER: "20"
+        run: |
+          python main.py
