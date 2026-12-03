@@ -32,6 +32,9 @@ ENABLE_AI_ANALYSIS = (os.getenv("ENABLE_AI_ANALYSIS") or "true").strip().lower()
 AI_MAX_ALERTS_PER_CYCLE = int(os.getenv("AI_MAX_ALERTS_PER_CYCLE", "5"))
 AI_MIN_JUMP_PCT = float(os.getenv("AI_MIN_JUMP_PCT", "3.0"))
 
+PLAN_ATR_MULT = float(os.getenv("PLAN_ATR_MULT", "1.5"))
+PLAN_SWING_LEN = int(os.getenv("PLAN_SWING_LEN", "5"))
+
 STATE_FILE = os.getenv("RADAR_STATE_FILE", "radar_state.json")
 RADAR_SESSION_ENV = (os.getenv("RADAR_SESSION") or "").strip().upper()
 INTERVAL_SECONDS = int(os.getenv("RADAR_INTERVAL_SECONDS", "180"))  # كل 3 دقائق
@@ -269,7 +272,7 @@ def fetch_stock_news(ticker):
 
 
 def fetch_technical_context(ticker, current_price):
-    """يجلب بيانات تاريخية مبسطة لحساب مستويات الدعم والمقاومة والوقف كمرجع للذكاء الاصطناعي."""
+    """يجلب بيانات تاريخية لحساب مستويات Plan Pro (وقف، منطقة متابعة، أهداف، دعم/مقاومة)."""
     now = time.time()
     cached = _tech_cache.get(ticker)
     if cached and (now - cached[0]) < 1800:
@@ -280,6 +283,12 @@ def fetch_technical_context(ticker, current_price):
         "last_high": None,
         "last_low": None,
         "avg_volume_20d": None,
+        "atr_14": None,
+        "swing_low": None,
+        "swing_high": None,
+        "final_stop": None,
+        "watch_zone": None,
+        "targets": [],
         "supports": [],
         "resistances": [],
         "stop_zone": None,
@@ -287,15 +296,15 @@ def fetch_technical_context(ticker, current_price):
 
     if HAS_YFINANCE and yf is not None:
         try:
-            hist = yf.Ticker(ticker).history(period="1mo", interval="1d", auto_adjust=False)
-            if hist is not None and not hist.empty:
+            hist = yf.Ticker(ticker).history(period="2mo", interval="1d", auto_adjust=False)
+            if hist is not None and not hist.empty and len(hist) >= 2:
                 closes = [float(x) for x in hist["Close"].dropna().tolist()]
                 highs = [float(x) for x in hist["High"].dropna().tolist()]
                 lows = [float(x) for x in hist["Low"].dropna().tolist()]
                 vols = [float(x) for x in hist["Volume"].dropna().tolist()]
 
-                if closes:
-                    context["prev_close"] = round(closes[-1], 2)
+                if len(closes) >= 2:
+                    context["prev_close"] = round(closes[-2], 2)
                 if highs:
                     context["last_high"] = round(highs[-1], 2)
                 if lows:
@@ -303,14 +312,63 @@ def fetch_technical_context(ticker, current_price):
                 if vols:
                     context["avg_volume_20d"] = int(sum(vols[-20:]) / len(vols[-20:]))
 
-                # تجميع مستويات مرجعية من القمم والقيعان الأخيرة والأرقام النفسية القريبة
-                candidates = set()
-                for val in (lows[-10:] + highs[-10:] + closes[-10:]):
-                    if val > 0:
-                        candidates.add(round(float(val), 2))
+                trs = []
+                n = min(len(highs), len(lows), len(closes))
+                for i in range(1, n):
+                    tr = max(
+                        highs[i] - lows[i],
+                        abs(highs[i] - closes[i - 1]),
+                        abs(lows[i] - closes[i - 1]),
+                    )
+                    trs.append(tr)
+                atr_val = (sum(trs[-14:]) / len(trs[-14:])) if trs else None
+                if atr_val is not None:
+                    context["atr_14"] = round(atr_val, 4)
+
+                w = max(2, PLAN_SWING_LEN)
+                swing_low_val = None
+                swing_high_val = None
+                for i in range(w, len(lows) - w):
+                    if lows[i] == min(lows[i - w : i + w + 1]):
+                        swing_low_val = lows[i]
+                for i in range(w, len(highs) - w):
+                    if highs[i] == max(highs[i - w : i + w + 1]):
+                        swing_high_val = highs[i]
+
+                if swing_low_val is not None:
+                    context["swing_low"] = round(swing_low_val, 2)
+                if swing_high_val is not None:
+                    context["swing_high"] = round(swing_high_val, 2)
+
+                ref_close = context["prev_close"] or current_price
+                has_struct = (swing_low_val is not None) and (swing_low_val < ref_close * 0.985)
+                if has_struct:
+                    stop_val = swing_low_val * 0.995
+                elif atr_val is not None and current_price and current_price > 0:
+                    stop_val = current_price - atr_val * PLAN_ATR_MULT
+                else:
+                    stop_val = None
+
+                if stop_val is not None and stop_val > 0:
+                    context["final_stop"] = round(stop_val, 2)
+
+                watch_low_val = swing_low_val if swing_low_val is not None else (lows[-2] if len(lows) >= 2 else None)
+                if watch_low_val is not None and watch_low_val > 0:
+                    watch_high_val = watch_low_val * 1.028
+                    context["watch_zone"] = f"{watch_low_val:.2f}-{watch_high_val:.2f}"
 
                 base_p = current_price if current_price and current_price > 0 else (closes[-1] if closes else 0.0)
                 if base_p > 0:
+                    base_target = max(swing_high_val or 0.0, (highs[-2] if len(highs) >= 2 else 0.0), base_p * 1.008)
+                    t1 = round(base_target * 1.04, 2)
+                    t2 = round(base_target * 1.09, 2)
+                    t3 = round(base_target * 1.16, 2)
+                    context["targets"] = [t1, t2, t3]
+
+                    candidates = set()
+                    for val in (lows[-10:] + highs[-10:] + closes[-10:]):
+                        if val > 0:
+                            candidates.add(round(float(val), 2))
                     step = 0.5 if base_p < 10 else (1.0 if base_p < 50 else 2.5)
                     lower_anchor = (int(base_p / step) - 2) * step
                     for k in range(6):
@@ -318,15 +376,10 @@ def fetch_technical_context(ticker, current_price):
                         if lvl > 0:
                             candidates.add(lvl)
 
-                    supports = sorted([x for x in candidates if x < base_p], reverse=True)[:3]
-                    resistances = sorted([x for x in candidates if x > base_p])[:4]
-                    context["supports"] = supports
-                    context["resistances"] = resistances
-
-                    if supports:
-                        s_low = round(min(supports) * 0.97, 2)
-                        s_high = round(supports[0], 2)
-                        context["stop_zone"] = f"{s_low:.2f}-{s_high:.2f}"
+                    context["supports"] = sorted([x for x in candidates if x < base_p], reverse=True)[:3]
+                    context["resistances"] = sorted([x for x in candidates if x > base_p])[:4]
+                    if context["final_stop"] is not None:
+                        context["stop_zone"] = f"{context['final_stop']:.2f}"
         except Exception as e:
             print(f"⚠️ تعذر جلب البيانات الفنية لـ {ticker}: {e}")
 
@@ -337,15 +390,21 @@ def fetch_technical_context(ticker, current_price):
 def build_fallback_technical_note(ticker, price, tech):
     supports = tech.get("supports") or []
     resistances = tech.get("resistances") or []
-    stop_zone = tech.get("stop_zone")
+    final_stop = tech.get("final_stop")
+    watch_zone = tech.get("watch_zone")
+    targets = tech.get("targets") or []
 
-    lines = ["\n📌 <b>قراءة فنية أولية (تقديرية للمتابعة):</b>"]
-    if stop_zone:
-        lines.append(f"❌ منطقة وقف/حذر: <code>{stop_zone}</code> (لا يُعتد بالارتداد دون ثبات)")
+    lines = ["\n📌 <b>خطة متابعة أولية (مستوحاة من Plan Pro):</b>"]
+    if watch_zone:
+        lines.append(f"👀 منطقة متابعة/دخول: <code>{watch_zone}</code>")
+    if final_stop is not None:
+        lines.append(f"❌ وقف مقترح: <code>${final_stop:.2f}</code>")
+    if targets:
+        t_str = " | ".join(f"${x:.2f}" for x in targets)
+        lines.append(f"🎯 أهداف تقديرية: <code>{t_str}</code>")
     if supports:
         sup_str = " - ".join(f"{x:.2f}" for x in supports)
         lines.append(f"🟡 دعم: <code>{sup_str}</code>")
-    lines.append(f"🔵 شرط الثبات: استمرار التداول مع حجم مرتفع فوق <code>${price:.2f}</code>")
     if resistances:
         res_str = " - ".join(f"{x:.2f}" for x in resistances)
         lines.append(f"🟢 مقاومات: <code>{res_str}</code>")
@@ -370,7 +429,7 @@ def generate_ai_technical_note(ticker, price, change_str, volume_str, rel_vol, n
         "- منطقة وقف خسارة أو حذر أسفل مستوى معين\n"
         "- مستويات دعم متدرجة\n"
         "- شرط ثبات بارتفاع الحجم والسعر فوق مستوى محدد\n"
-        "- مستويات مقاومة متدرجة وتنبيه لتحديث الوقف مع الصعود\n\n"
+        "- مستويات مقاومة وأهداف متدرجة وتنبيه لتحديث الوقف مع الصعود\n\n"
         "قواعد صارمة:\n"
         "1. لا تستخدم لغة توصية قطعية أو وعود ربح، وأضف سطر تنبيه قصير بأنها قراءة فنية للمتابعة وليست توصية.\n"
         "2. التزم بالأرقام التقريبية المعطاة أو القريبة من السعر الحالي فقط.\n"
@@ -381,7 +440,9 @@ def generate_ai_technical_note(ticker, price, change_str, volume_str, rel_vol, n
         f"الحجم: {volume_str} | الحجم النسبي: {rel_vol or '-'}\n"
         f"الخبر: {news_text}\n"
         f"بيانات مرجعية: الإغلاق السابق={tech.get('prev_close')}, أعلى={tech.get('last_high')}, "
-        f"أدنى={tech.get('last_low')}, دعم مقترح={tech.get('supports')}, مقاومة مقترحة={tech.get('resistances')}, وقف مقترح={tech.get('stop_zone')}"
+        f"أدنى={tech.get('last_low')}, ATR14={tech.get('atr_14')}, "
+        f"منطقة المتابعة={tech.get('watch_zone')}, الوقف المقترح={tech.get('final_stop')}, "
+        f"الأهداف={tech.get('targets')}, دعم مقترح={tech.get('supports')}, مقاومة مقترحة={tech.get('resistances')}"
     )
 
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
