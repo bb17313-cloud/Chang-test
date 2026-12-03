@@ -34,6 +34,7 @@ AI_MIN_JUMP_PCT = float(os.getenv("AI_MIN_JUMP_PCT", "3.0"))
 
 PLAN_ATR_MULT = float(os.getenv("PLAN_ATR_MULT", "1.5"))
 PLAN_SWING_LEN = int(os.getenv("PLAN_SWING_LEN", "5"))
+LATE_ENTRY_PCT = float(os.getenv("LATE_ENTRY_PCT", "8.0"))
 
 STATE_FILE = os.getenv("RADAR_STATE_FILE", "radar_state.json")
 RADAR_SESSION_ENV = (os.getenv("RADAR_SESSION") or "").strip().upper()
@@ -286,6 +287,7 @@ def fetch_technical_context(ticker, current_price):
         "atr_14": None,
         "swing_low": None,
         "swing_high": None,
+        "breakout_level": None,
         "final_stop": None,
         "watch_zone": None,
         "targets": [],
@@ -359,7 +361,14 @@ def fetch_technical_context(ticker, current_price):
 
                 base_p = current_price if current_price and current_price > 0 else (closes[-1] if closes else 0.0)
                 if base_p > 0:
-                    base_target = max(swing_high_val or 0.0, (highs[-2] if len(highs) >= 2 else 0.0), base_p * 1.008)
+                    brk_candidate = max(swing_high_val or 0.0, (highs[-2] if len(highs) >= 2 else 0.0))
+                    if brk_candidate and 0.92 * base_p <= brk_candidate <= 1.03 * base_p:
+                        breakout_lvl = round(brk_candidate, 2)
+                    else:
+                        breakout_lvl = round(base_p * 0.995, 2)
+                    context["breakout_level"] = breakout_lvl
+
+                    base_target = max(breakout_lvl, base_p * 1.008)
                     t1 = round(base_target * 1.04, 2)
                     t2 = round(base_target * 1.09, 2)
                     t3 = round(base_target * 1.16, 2)
@@ -387,21 +396,168 @@ def fetch_technical_context(ticker, current_price):
     return context
 
 
+def fmt_pct_from(base_val, target_val):
+    if not base_val or base_val <= 0 or target_val is None:
+        return ""
+    pct = ((target_val - base_val) / base_val) * 100.0
+    sign = "+" if pct > 0 else ""
+    return f" ({sign}{pct:.1f}%)"
+
+
+def determine_trade_stage(price, prev_entry):
+    """يحدد حالة الصفقة والمستويات المرجعية بناءً على السعر الحالي وحالة المتابعة السابقة."""
+    if not prev_entry:
+        breakout_lvl = round(price * 0.998, 2)
+        stop_lvl = round(price * 0.94, 2)
+        t1 = round(breakout_lvl * 1.05, 2)
+        t2 = round(breakout_lvl * 1.11, 2)
+        t3 = round(breakout_lvl * 1.18, 2)
+        return {
+            "stage": "EARLY_PLAN",
+            "badge": "🚀 خطة دخول جاهزة",
+            "status_line": "🟢 السعر قريب من مستوى الاختراق · متابعة الحجم والتأكيد",
+            "entry_price": breakout_lvl,
+            "stop_price": stop_lvl,
+            "high_since_entry": price,
+            "t1": t1,
+            "t2": t2,
+            "t3": t3,
+            "t1_hit": False,
+            "t2_hit": False,
+            "action_note": f"بعد الدخول ضع أمر وقف عند ${stop_lvl:.2f} وخفّف الكمية حسب مسافة الوقف.",
+        }
+
+    entry_p = float(prev_entry.get("entry_price") or price)
+    stop_p = float(prev_entry.get("stop_price") or round(entry_p * 0.94, 2))
+    high_p = max(float(prev_entry.get("high_since_entry") or price), price)
+    t1 = float(prev_entry.get("t1") or round(entry_p * 1.05, 2))
+    t2 = float(prev_entry.get("t2") or round(entry_p * 1.11, 2))
+    t3 = float(prev_entry.get("t3") or round(entry_p * 1.18, 2))
+    t1_hit = bool(prev_entry.get("t1_hit", False))
+    t2_hit = bool(prev_entry.get("t2_hit", False))
+
+    ext_pct = ((price - entry_p) / entry_p * 100.0) if entry_p > 0 else 0.0
+
+    if price <= stop_p:
+        return {
+            "stage": "STOPPED_OUT",
+            "badge": "🛑 كسر الوقف / انتهاء الخطة",
+            "status_line": f"🔴 نزل السعر تحت الوقف ${stop_p:.2f} · خروج فوري ولا تنتظر",
+            "entry_price": entry_p,
+            "stop_price": stop_p,
+            "high_since_entry": high_p,
+            "t1": t1,
+            "t2": t2,
+            "t3": t3,
+            "t1_hit": t1_hit,
+            "t2_hit": t2_hit,
+            "action_note": f"أعلى سعر بعد الدخول كان ${high_p:.2f} ({fmt_pct_from(entry_p, high_p).strip(' ()')}).",
+        }
+
+    if price >= t2 and not t2_hit:
+        t2_hit = True
+        t1_hit = True
+        trail_stop = max(stop_p, round(t1, 2))
+        return {
+            "stage": "TARGET_HIT_TRAIL",
+            "badge": "🎯 تحقق الهدف 2 · تحديث الوقف",
+            "status_line": f"✅ وصل السعر للهدف 2 (${t2:.2f}) · ارفع الوقف إلى ${trail_stop:.2f} لحماية الربح",
+            "entry_price": entry_p,
+            "stop_price": trail_stop,
+            "high_since_entry": high_p,
+            "t1": t1,
+            "t2": t2,
+            "t3": t3,
+            "t1_hit": t1_hit,
+            "t2_hit": t2_hit,
+            "action_note": f"تأمين الربح عند ${trail_stop:.2f} ومتابعة الهدف 3 (${t3:.2f}).",
+        }
+
+    if price >= t1 and not t1_hit:
+        t1_hit = True
+        trail_stop = max(stop_p, round(entry_p * 1.01, 2))
+        return {
+            "stage": "TARGET_HIT_TRAIL",
+            "badge": "🎯 تحقق الهدف 1 · حماية الربح",
+            "status_line": f"✅ تجاوز السعر الهدف 1 (${t1:.2f}) · ارفع الوقف إلى ${trail_stop:.2f}",
+            "entry_price": entry_p,
+            "stop_price": trail_stop,
+            "high_since_entry": high_p,
+            "t1": t1,
+            "t2": t2,
+            "t3": t3,
+            "t1_hit": t1_hit,
+            "t2_hit": t2_hit,
+            "action_note": f"جني جزء من الربح اختياري، والوقف المحدث يحمي الصفقة عند ${trail_stop:.2f}.",
+        }
+
+    if price < entry_p:
+        return {
+            "stage": "RETEST_BELOW",
+            "badge": "⚠️ رجوع تحت مستوى الاختراق",
+            "status_line": f"🟡 السعر عاد أسفل مستوى الاختراق ${entry_p:.2f} · الوقف مستمر عند ${stop_p:.2f}",
+            "entry_price": entry_p,
+            "stop_price": stop_p,
+            "high_since_entry": high_p,
+            "t1": t1,
+            "t2": t2,
+            "t3": t3,
+            "t1_hit": t1_hit,
+            "t2_hit": t2_hit,
+            "action_note": f"راقب الثبات أو العودة فوق ${entry_p:.2f}، والالتزام بالوقف ${stop_p:.2f}.",
+        }
+
+    if ext_pct >= LATE_ENTRY_PCT:
+        return {
+            "stage": "EXTENDED_LATE",
+            "badge": "🟠 السعر ابتعد · دخول متأخر",
+            "status_line": f"⛔ لا يُنصح بدخول جديد عند السعر الحالي (+{ext_pct:.1f}% عن نقطة الاختراق)",
+            "entry_price": entry_p,
+            "stop_price": stop_p,
+            "high_since_entry": high_p,
+            "t1": t1,
+            "t2": t2,
+            "t3": t3,
+            "t1_hit": t1_hit,
+            "t2_hit": t2_hit,
+            "action_note": f"لمن دخل سابقاً: الوقف المحدث عند ${stop_p:.2f} والهدف التالي ${t2 if t1_hit else t1:.2f}.",
+        }
+
+    return {
+        "stage": "CONFIRMED_BREAKOUT",
+        "badge": "✅ اختراق مؤكد",
+        "status_line": f"🟢 السعر أعلى من نقطة الاختراق ${entry_p:.2f} (+{ext_pct:.1f}%)",
+        "entry_price": entry_p,
+        "stop_price": stop_p,
+        "high_since_entry": high_p,
+        "t1": t1,
+        "t2": t2,
+        "t3": t3,
+        "t1_hit": t1_hit,
+        "t2_hit": t2_hit,
+        "action_note": f"ضع أمر الوقف عند ${stop_p:.2f} وخفّف الكمية حسب مسافة الوقف.",
+    }
+
+
+def enrich_plan_with_technical(plan_info, tech):
+    if not tech:
+        return plan_info
+    if plan_info["stage"] == "EARLY_PLAN":
+        if tech.get("breakout_level"):
+            plan_info["entry_price"] = float(tech["breakout_level"])
+        if tech.get("final_stop"):
+            plan_info["stop_price"] = float(tech["final_stop"])
+        targets = tech.get("targets") or []
+        if len(targets) >= 3:
+            plan_info["t1"], plan_info["t2"], plan_info["t3"] = float(targets[0]), float(targets[1]), float(targets[2])
+        plan_info["action_note"] = f"بعد الدخول ضع أمر وقف عند ${plan_info['stop_price']:.2f} وخفّف الكمية حسب مسافة الوقف."
+    return plan_info
+
+
 def build_fallback_technical_note(ticker, price, tech):
     supports = tech.get("supports") or []
     resistances = tech.get("resistances") or []
-    final_stop = tech.get("final_stop")
-    watch_zone = tech.get("watch_zone")
-    targets = tech.get("targets") or []
-
-    lines = ["\n📌 <b>خطة متابعة أولية (مستوحاة من Plan Pro):</b>"]
-    if watch_zone:
-        lines.append(f"👀 منطقة متابعة/دخول: <code>{watch_zone}</code>")
-    if final_stop is not None:
-        lines.append(f"❌ وقف مقترح: <code>${final_stop:.2f}</code>")
-    if targets:
-        t_str = " | ".join(f"${x:.2f}" for x in targets)
-        lines.append(f"🎯 أهداف تقديرية: <code>{t_str}</code>")
+    lines = ["\n🧭 <b>مستويات مرجعية (S/R):</b>"]
     if supports:
         sup_str = " - ".join(f"{x:.2f}" for x in supports)
         lines.append(f"🟡 دعم: <code>{sup_str}</code>")
@@ -412,12 +568,12 @@ def build_fallback_technical_note(ticker, price, tech):
     return "\n".join(lines)
 
 
-def generate_ai_technical_note(ticker, price, change_str, volume_str, rel_vol, news_text, tech):
+def generate_ai_technical_note(ticker, price, change_str, volume_str, rel_vol, news_text, tech, plan_info):
     if not ENABLE_AI_ANALYSIS or not GEMINI_API_KEY:
         return build_fallback_technical_note(ticker, price, tech)
 
     bucket_price = round(price * 2) / 2.0
-    cache_key = f"{ticker}:{bucket_price}"
+    cache_key = f"{ticker}:{bucket_price}:{plan_info.get('stage')}"
     now = time.time()
     cached = _ai_cache.get(cache_key)
     if cached and (now - cached[0]) < 1800:
@@ -425,24 +581,18 @@ def generate_ai_technical_note(ticker, price, change_str, volume_str, rel_vol, n
 
     prompt = (
         "أنت محلل فني ومراقب حركة أسهم. اكتب قراءة فنية مختصرة جدًا ومباشرة باللغة العربية "
-        "بنفس روح التنسيق في هذا المثال:\n"
-        "- منطقة وقف خسارة أو حذر أسفل مستوى معين\n"
-        "- مستويات دعم متدرجة\n"
-        "- شرط ثبات بارتفاع الحجم والسعر فوق مستوى محدد\n"
-        "- مستويات مقاومة وأهداف متدرجة وتنبيه لتحديث الوقف مع الصعود\n\n"
+        "توضح الدعوم والمقاومات وشرط الثبات أو الحذر بناءً على مرحلة الصفقة الحالية.\n\n"
         "قواعد صارمة:\n"
         "1. لا تستخدم لغة توصية قطعية أو وعود ربح، وأضف سطر تنبيه قصير بأنها قراءة فنية للمتابعة وليست توصية.\n"
         "2. التزم بالأرقام التقريبية المعطاة أو القريبة من السعر الحالي فقط.\n"
-        "3. اجعل الرد موجزًا (5 إلى 7 أسطر كحد أقصى) وواضحًا.\n\n"
+        "3. اجعل الرد موجزًا (4 إلى 6 أسطر كحد أقصى) وواضحًا.\n\n"
         f"السهم: {ticker}\n"
         f"السعر الحالي: ${price:.2f}\n"
         f"التغير: {change_str}\n"
         f"الحجم: {volume_str} | الحجم النسبي: {rel_vol or '-'}\n"
+        f"مرحلة الصفقة: {plan_info.get('badge')} | مستوى الاختراق: ${plan_info.get('entry_price'):.2f} | الوقف: ${plan_info.get('stop_price'):.2f}\n"
         f"الخبر: {news_text}\n"
-        f"بيانات مرجعية: الإغلاق السابق={tech.get('prev_close')}, أعلى={tech.get('last_high')}, "
-        f"أدنى={tech.get('last_low')}, ATR14={tech.get('atr_14')}, "
-        f"منطقة المتابعة={tech.get('watch_zone')}, الوقف المقترح={tech.get('final_stop')}, "
-        f"الأهداف={tech.get('targets')}, دعم مقترح={tech.get('supports')}, مقاومة مقترحة={tech.get('resistances')}"
+        f"دعم مقترح: {tech.get('supports')} | مقاومة مقترحة: {tech.get('resistances')} | ATR14: {tech.get('atr_14')}"
     )
 
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
@@ -450,7 +600,7 @@ def generate_ai_technical_note(ticker, price, change_str, volume_str, rel_vol, n
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
             "temperature": 0.35,
-            "maxOutputTokens": 320,
+            "maxOutputTokens": 280,
         },
     }
 
@@ -719,11 +869,15 @@ def send_stock_cards(session_name, stocks, signal_label, stock_state, positive_o
 
         key = f"{session_name}:{ticker}"
         last = stock_state.get(key)
-        if last and price <= last["price"]:
+        jump_pct = ((price - last["price"]) / last["price"] * 100.0) if (last and last.get("price")) else 100.0
+
+        plan_info = determine_trade_stage(price, last)
+        stage_changed = (not last) or (plan_info["stage"] != last.get("stage")) or (abs(jump_pct) >= 1.5 and plan_info["stage"] != "STOPPED_OUT")
+
+        if last and not stage_changed:
             continue
 
         alert_no = (last["alert_no"] + 1) if last else 1
-        jump_pct = ((price - last["price"]) / last["price"] * 100.0) if (last and last.get("price")) else 100.0
 
         stock_news = fetch_stock_news(ticker)
         sec_summary, cik_val, _ = fetch_sec_filings_only(ticker)
@@ -733,34 +887,44 @@ def send_stock_cards(session_name, stocks, signal_label, stock_state, positive_o
         change_str = str(stock.get("change", "-"))
         vol_str = str(stock.get("volume", "-"))
 
+        tech_ctx = {}
         ai_section = ""
-        should_analyze = (alert_no == 1) or (jump_pct >= AI_MIN_JUMP_PCT)
-        if should_analyze and (ai_budget is None or ai_budget["remaining"] > 0):
-            if ai_budget is not None:
-                ai_budget["remaining"] -= 1
+        should_analyze = (alert_no == 1) or (abs(jump_pct) >= AI_MIN_JUMP_PCT)
+        if should_analyze:
             tech_ctx = fetch_technical_context(ticker, price)
-            ai_section = generate_ai_technical_note(
-                ticker=ticker,
-                price=price,
-                change_str=change_str,
-                volume_str=vol_str,
-                rel_vol=rel_vol,
-                news_text=stock_news,
-                tech=tech_ctx,
-            )
+            plan_info = enrich_plan_with_technical(plan_info, tech_ctx)
+            if ai_budget is None or ai_budget["remaining"] > 0:
+                if ai_budget is not None:
+                    ai_budget["remaining"] -= 1
+                ai_section = generate_ai_technical_note(
+                    ticker=ticker,
+                    price=price,
+                    change_str=change_str,
+                    volume_str=vol_str,
+                    rel_vol=rel_vol,
+                    news_text=stock_news,
+                    tech=tech_ctx,
+                    plan_info=plan_info,
+                )
+
+        entry_p = plan_info["entry_price"]
+        stop_p = plan_info["stop_price"]
+        t1, t2, t3 = plan_info["t1"], plan_info["t2"], plan_info["t3"]
 
         tv_url = f"https://www.tradingview.com/chart/?symbol={ticker}"
         sec_page_url = f"https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK={cik_val or ticker}&type=&dateb=&owner=include&count=40"
 
         message_lines = [
-            f"🚨 <b>تنبيه {alert_no}</b> · {html.escape(session_name)}",
-            f"📡 Signal: <b>{html.escape(signal_label)}</b>\n",
-            f"🔹 <b>{html.escape(ticker)}</b>",
-            f"💵 <code>${price:.2f}</code> · 📈 <code>{html.escape(change_str)}</code>",
-            f"📊 Vol: <code>{html.escape(vol_str)}</code>",
-            f"🏭 القطاع: <code>{html.escape(str(stock.get('sector', '-')))}</code>",
+            f"⚡ <b>{html.escape(plan_info['badge'])}</b> · <b>{html.escape(ticker)}</b> · {html.escape(session_name)} (#{alert_no})",
+            f"📡 إشارة: <b>{html.escape(signal_label)}</b>",
+            f"{html.escape(plan_info['status_line'])}\n",
+            f"💵 السعر الآن: <code>${price:.2f}</code> · 📈 <code>{html.escape(change_str)}</code>",
+            f"📍 مستوى الاختراق/الدخول: <code>${entry_p:.2f}</code>{fmt_pct_from(entry_p, price)}",
+            f"🛑 الوقف: <code>${stop_p:.2f}</code>{fmt_pct_from(price, stop_p)}",
+            f"🎯 الهدف 1: <code>${t1:.2f}</code>{fmt_pct_from(price, t1)} · الهدف 2: <code>${t2:.2f}</code>{fmt_pct_from(price, t2)}",
+            f"🚀 الهدف 3: <code>${t3:.2f}</code>{fmt_pct_from(price, t3)}\n",
+            f"📊 الحجم: <code>{html.escape(vol_str)}</code> · 🏭 <code>{html.escape(str(stock.get('sector', '-')))}</code>",
             f"🏷️ الصناعة: <code>{html.escape(str(stock.get('industry', '-')))}</code>",
-            f"📰 أخبار اليوم: {html.escape(stock_news)}",
         ]
 
         if rel_vol and rel_vol not in ["-", "nan", "None", ""]:
@@ -771,20 +935,34 @@ def send_stock_cards(session_name, stocks, signal_label, stock_state, positive_o
         if float_val and float_val not in ["-", "nan", "None", ""]:
             message_lines.append(f"🌊 الفلوت: <code>{html.escape(float_val)}</code>")
 
+        message_lines.append(f"📰 أخبار اليوم: {html.escape(stock_news)}")
+
         if ai_section:
             message_lines.append(ai_section)
 
         message_lines.extend([
+            f"\n📌 <b>إدارة الصفقة:</b> {html.escape(plan_info['action_note'])}",
             f"\n📄 <b>آخر إفصاحات SEC</b>",
             f"{sec_summary}\n",
-            f"📈 <a href='{tv_url}'>TradingView</a>",
-            f"🏛️ <a href='{html.escape(sec_page_url)}'>SEC</a>",
+            f"📈 <a href='{tv_url}'>TradingView</a> · 🏛️ <a href='{html.escape(sec_page_url)}'>SEC</a>",
         ])
 
         message = "\n".join(message_lines)
 
         if send_telegram_message(message, parse_mode="HTML"):
-            stock_state[key] = {"price": price, "alert_no": alert_no}
+            stock_state[key] = {
+                "price": price,
+                "alert_no": alert_no,
+                "stage": plan_info["stage"],
+                "entry_price": entry_p,
+                "stop_price": stop_p,
+                "high_since_entry": plan_info["high_since_entry"],
+                "t1": t1,
+                "t2": t2,
+                "t3": t3,
+                "t1_hit": plan_info["t1_hit"],
+                "t2_hit": plan_info["t2_hit"],
+            }
             sent += 1
             if on_sent:
                 on_sent()
