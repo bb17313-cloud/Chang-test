@@ -1,10 +1,11 @@
-import os
-import json
-import time
-import random
 import html
 from html.parser import HTMLParser
+import json
+import os
+import random
+import time
 from datetime import datetime, timedelta
+
 import pytz
 import requests
 from requests.adapters import HTTPAdapter
@@ -12,6 +13,7 @@ from urllib3.util.retry import Retry
 
 try:
     import yfinance as yf
+
     HAS_YFINANCE = True
 except ImportError:
     yf = None
@@ -19,6 +21,7 @@ except ImportError:
 
 try:
     from deep_translator import GoogleTranslator
+
     HAS_TRANSLATOR = True
 except ImportError:
     GoogleTranslator = None
@@ -28,9 +31,15 @@ BOT_TOKEN = os.getenv("BOT_TOKEN")
 CHAT_ID = os.getenv("CHAT_ID")
 GEMINI_API_KEY = (os.getenv("GEMINI_API_KEY") or "").strip()
 GEMINI_MODEL = (os.getenv("GEMINI_MODEL") or "gemini-2.5-flash").strip()
-ENABLE_AI_ANALYSIS = (os.getenv("ENABLE_AI_ANALYSIS") or "true").strip().lower() in {"1", "true", "yes", "on"}
+ENABLE_AI_ANALYSIS = (os.getenv("ENABLE_AI_ANALYSIS") or "true").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
 AI_MAX_ALERTS_PER_CYCLE = int(os.getenv("AI_MAX_ALERTS_PER_CYCLE", "5"))
 AI_MIN_JUMP_PCT = float(os.getenv("AI_MIN_JUMP_PCT", "3.0"))
+ALERT_COOLDOWN_SECONDS = int(os.getenv("RADAR_ALERT_COOLDOWN_SECONDS", "900"))
 
 PLAN_ATR_MULT = float(os.getenv("PLAN_ATR_MULT", "1.5"))
 PLAN_SWING_LEN = int(os.getenv("PLAN_SWING_LEN", "5"))
@@ -38,12 +47,15 @@ LATE_ENTRY_PCT = float(os.getenv("LATE_ENTRY_PCT", "8.0"))
 
 STATE_FILE = os.getenv("RADAR_STATE_FILE", "radar_state.json")
 RADAR_SESSION_ENV = (os.getenv("RADAR_SESSION") or "").strip().upper()
-INTERVAL_SECONDS = int(os.getenv("RADAR_INTERVAL_SECONDS", "180"))  # كل 3 دقائق
-MAX_RUN_SECONDS = int(os.getenv("RADAR_MAX_RUN_SECONDS", "3600"))    # يتوافق مع max_run في الـ workflow
-CYCLE_SAFETY_BUFFER = int(os.getenv("RADAR_CYCLE_BUFFER", "20"))     # هامش أمان قبل بداية الدورة التالية
+INTERVAL_SECONDS = int(os.getenv("RADAR_INTERVAL_SECONDS", "180"))
+MAX_RUN_SECONDS = int(os.getenv("RADAR_MAX_RUN_SECONDS", "3600"))
+CYCLE_SAFETY_BUFFER = int(os.getenv("RADAR_CYCLE_BUFFER", "20"))
 
 FINVIZ_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
     "Referer": "https://finviz.com/",
@@ -52,7 +64,7 @@ FINVIZ_HEADERS = {
 }
 
 SEC_HEADERS = {
-    "User-Agent": os.getenv("SEC_USER_AGENT", "StockRadarBot/1.1 (contact@stockradar.com)")
+    "User-Agent": os.getenv("SEC_USER_AGENT", "StockRadarBot/1.2 (contact@stockradar.com)")
 }
 
 SESSION_CONFIG = {
@@ -74,10 +86,10 @@ SESSION_CONFIG = {
 }
 
 
-def create_finviz_session():
+def create_http_session(headers, total_retries=3):
     session = requests.Session()
     retry = Retry(
-        total=3,
+        total=total_retries,
         backoff_factor=1.5,
         status_forcelist=[403, 429, 500, 502, 503, 504],
         allowed_methods=["GET"],
@@ -86,13 +98,12 @@ def create_finviz_session():
     adapter = HTTPAdapter(max_retries=retry)
     session.mount("https://", adapter)
     session.mount("http://", adapter)
-    session.headers.update(FINVIZ_HEADERS)
+    session.headers.update(headers)
     return session
 
 
-finviz_session = create_finviz_session()
-sec_session = requests.Session()
-sec_session.headers.update(SEC_HEADERS)
+finviz_session = create_http_session(FINVIZ_HEADERS, total_retries=3)
+sec_session = create_http_session(SEC_HEADERS, total_retries=2)
 
 _cik_cache = None
 _cik_cache_time = 0.0
@@ -227,6 +238,14 @@ class FinvizNewsParser(HTMLParser):
             self.current_headline.append(data)
 
 
+def get_stock_field(stock, *keys, default=""):
+    for k in keys:
+        val = stock.get(k)
+        if val is not None and str(val).strip() not in {"", "-", "nan", "None"}:
+            return str(val).strip()
+    return default
+
+
 def fetch_finviz_signal(signal, limit=30):
     url = f"https://finviz.com/screener.ashx?v=111&s={signal}"
     time.sleep(random.uniform(1.0, 2.0))
@@ -238,10 +257,11 @@ def fetch_finviz_signal(signal, limit=30):
     rows = []
     seen_keys = set()
     for row in parser.rows:
-        key = row.get("row_key")
+        key = str(row.get("row_key", "")).strip().upper()
         if not key or key in seen_keys:
             continue
         seen_keys.add(key)
+        row["row_key"] = key
         rows.append(row)
     return rows[:limit]
 
@@ -273,7 +293,6 @@ def fetch_stock_news(ticker):
 
 
 def fetch_technical_context(ticker, current_price):
-    """يجلب بيانات تاريخية لحساب مستويات Plan Pro (وقف، منطقة متابعة، أهداف، دعم/مقاومة)."""
     now = time.time()
     cached = _tech_cache.get(ticker)
     if cached and (now - cached[0]) < 1800:
@@ -354,14 +373,24 @@ def fetch_technical_context(ticker, current_price):
                 if stop_val is not None and stop_val > 0:
                     context["final_stop"] = round(stop_val, 2)
 
-                watch_low_val = swing_low_val if swing_low_val is not None else (lows[-2] if len(lows) >= 2 else None)
+                watch_low_val = (
+                    swing_low_val
+                    if swing_low_val is not None
+                    else (lows[-2] if len(lows) >= 2 else None)
+                )
                 if watch_low_val is not None and watch_low_val > 0:
                     watch_high_val = watch_low_val * 1.028
                     context["watch_zone"] = f"{watch_low_val:.2f}-{watch_high_val:.2f}"
 
-                base_p = current_price if current_price and current_price > 0 else (closes[-1] if closes else 0.0)
+                base_p = (
+                    current_price
+                    if current_price and current_price > 0
+                    else (closes[-1] if closes else 0.0)
+                )
                 if base_p > 0:
-                    brk_candidate = max(swing_high_val or 0.0, (highs[-2] if len(highs) >= 2 else 0.0))
+                    brk_candidate = max(
+                        swing_high_val or 0.0, (highs[-2] if len(highs) >= 2 else 0.0)
+                    )
                     if brk_candidate and 0.92 * base_p <= brk_candidate <= 1.03 * base_p:
                         breakout_lvl = round(brk_candidate, 2)
                     else:
@@ -405,7 +434,6 @@ def fmt_pct_from(base_val, target_val):
 
 
 def determine_trade_stage(price, prev_entry):
-    """يحدد حالة الصفقة والمستويات المرجعية بناءً على السعر الحالي وحالة المتابعة السابقة."""
     if not prev_entry:
         breakout_lvl = round(price * 0.998, 2)
         stop_lvl = round(price * 0.94, 2)
@@ -451,7 +479,10 @@ def determine_trade_stage(price, prev_entry):
             "t3": t3,
             "t1_hit": t1_hit,
             "t2_hit": t2_hit,
-            "action_note": f"أعلى سعر بعد الدخول كان ${high_p:.2f} ({fmt_pct_from(entry_p, high_p).strip(' ()')}).",
+            "action_note": (
+                f"أعلى سعر بعد الدخول كان ${high_p:.2f} "
+                f"({fmt_pct_from(entry_p, high_p).strip(' ()')})."
+            ),
         }
 
     if price >= t2 and not t2_hit:
@@ -520,7 +551,10 @@ def determine_trade_stage(price, prev_entry):
             "t3": t3,
             "t1_hit": t1_hit,
             "t2_hit": t2_hit,
-            "action_note": f"لمن دخل سابقاً: الوقف المحدث عند ${stop_p:.2f} والهدف التالي ${t2 if t1_hit else t1:.2f}.",
+            "action_note": (
+                f"لمن دخل سابقاً: الوقف المحدث عند ${stop_p:.2f} "
+                f"والهدف التالي ${t2 if t1_hit else t1:.2f}."
+            ),
         }
 
     return {
@@ -549,8 +583,15 @@ def enrich_plan_with_technical(plan_info, tech):
             plan_info["stop_price"] = float(tech["final_stop"])
         targets = tech.get("targets") or []
         if len(targets) >= 3:
-            plan_info["t1"], plan_info["t2"], plan_info["t3"] = float(targets[0]), float(targets[1]), float(targets[2])
-        plan_info["action_note"] = f"بعد الدخول ضع أمر وقف عند ${plan_info['stop_price']:.2f} وخفّف الكمية حسب مسافة الوقف."
+            plan_info["t1"], plan_info["t2"], plan_info["t3"] = (
+                float(targets[0]),
+                float(targets[1]),
+                float(targets[2]),
+            )
+        plan_info["action_note"] = (
+            f"بعد الدخول ضع أمر وقف عند ${plan_info['stop_price']:.2f} "
+            f"وخفّف الكمية حسب مسافة الوقف."
+        )
     return plan_info
 
 
@@ -568,7 +609,9 @@ def build_fallback_technical_note(ticker, price, tech):
     return "\n".join(lines)
 
 
-def generate_ai_technical_note(ticker, price, change_str, volume_str, rel_vol, news_text, tech, plan_info):
+def generate_ai_technical_note(
+    ticker, price, change_str, volume_str, rel_vol, news_text, tech, plan_info
+):
     if not ENABLE_AI_ANALYSIS or not GEMINI_API_KEY:
         return build_fallback_technical_note(ticker, price, tech)
 
@@ -595,7 +638,10 @@ def generate_ai_technical_note(ticker, price, change_str, volume_str, rel_vol, n
         f"دعم مقترح: {tech.get('supports')} | مقاومة مقترحة: {tech.get('resistances')} | ATR14: {tech.get('atr_14')}"
     )
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
+    url = (
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
+    )
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -611,7 +657,9 @@ def generate_ai_technical_note(ticker, price, change_str, volume_str, rel_vol, n
             candidates = data.get("candidates") or []
             if candidates:
                 parts = (candidates[0].get("content") or {}).get("parts") or []
-                ai_text = "\n".join(p.get("text", "").strip() for p in parts if p.get("text")).strip()
+                ai_text = "\n".join(
+                    p.get("text", "").strip() for p in parts if p.get("text")
+                ).strip()
                 if ai_text:
                     formatted = f"\n🤖 <b>تحليل فني بالذكاء الاصطناعي:</b>\n{html.escape(ai_text)}"
                     _ai_cache[cache_key] = (now, formatted)
@@ -631,10 +679,14 @@ def send_telegram_message(message, parse_mode="HTML"):
         print("❌ خطأ: لم يتم العثور على إعدادات BOT_TOKEN أو CHAT_ID.")
         return False
 
+    safe_message = message
+    if len(safe_message) > 4000:
+        safe_message = safe_message[:3980] + "\n..."
+
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
     payload = {
         "chat_id": CHAT_ID,
-        "text": message,
+        "text": safe_message,
         "parse_mode": parse_mode,
         "disable_web_page_preview": True,
     }
@@ -792,14 +844,18 @@ def fetch_sec_filings_only(symbol):
                     if p_doc:
                         filing_url = f"https://www.sec.gov/Archives/edgar/data/{cik_raw}/{acc_clean}/{p_doc}"
                     else:
-                        filing_url = f"https://www.sec.gov/Archives/edgar/data/{cik_raw}/{acc_clean}/{acc_num}-index.htm"
-                    filings.append({
-                        "form": f_form,
-                        "date": f_date,
-                        "url": filing_url,
-                        "accession": acc_num,
-                        "brief": get_sec_description(f_form, f_items),
-                    })
+                        filing_url = (
+                            f"https://www.sec.gov/Archives/edgar/data/{cik_raw}/{acc_clean}/{acc_num}-index.htm"
+                        )
+                    filings.append(
+                        {
+                            "form": f_form,
+                            "date": f_date,
+                            "url": filing_url,
+                            "accession": acc_num,
+                            "brief": get_sec_description(f_form, f_items),
+                        }
+                    )
     except Exception as e:
         print(f"⚠️ خطأ في جلب إفصاحات SEC لـ {symbol}: {e}")
 
@@ -840,10 +896,21 @@ def get_min_volume(session_name):
     return 10000
 
 
-def send_stock_cards(session_name, stocks, signal_label, stock_state, positive_only=False, skip_tickers=None, deadline=None, on_sent=None, ai_budget=None):
+def send_stock_cards(
+    session_name,
+    stocks,
+    signal_label,
+    stock_state,
+    positive_only=False,
+    skip_tickers=None,
+    deadline=None,
+    on_sent=None,
+    ai_budget=None,
+):
     sent = 0
     skip_tickers = skip_tickers or set()
     min_volume = get_min_volume(session_name)
+    now_ts = time.time()
 
     for stock in stocks:
         if deadline is not None and time.time() >= deadline:
@@ -851,30 +918,38 @@ def send_stock_cards(session_name, stocks, signal_label, stock_state, positive_o
             break
 
         ticker = str(stock.get("row_key", "")).strip().upper()
-        price = to_float(stock.get("price"))
+        price = to_float(get_stock_field(stock, "price", "last", default=""))
         if not ticker or price is None or price <= 0 or ticker in skip_tickers:
             continue
 
-        volume = to_float(stock.get("volume"))
+        vol_raw = get_stock_field(stock, "volume", "vol", default="")
+        volume = to_float(vol_raw)
         if volume is None or volume < min_volume:
             continue
 
         if is_excluded_sector(stock):
             continue
 
-        if positive_only:
-            change_val = to_float(stock.get("change"))
-            if change_val is None or change_val <= 0:
-                continue
+        change_raw = get_stock_field(stock, "change", "chg", default="-")
+        change_val = to_float(change_raw)
+        if positive_only and (change_val is None or change_val <= 0):
+            continue
 
         key = f"{session_name}:{ticker}"
         last = stock_state.get(key)
-        jump_pct = ((price - last["price"]) / last["price"] * 100.0) if (last and last.get("price")) else 100.0
+        jump_pct = (
+            ((price - last["price"]) / last["price"] * 100.0)
+            if (last and last.get("price"))
+            else 100.0
+        )
 
         plan_info = determine_trade_stage(price, last)
-        stage_changed = (not last) or (plan_info["stage"] != last.get("stage")) or (abs(jump_pct) >= 1.5 and plan_info["stage"] != "STOPPED_OUT")
+        stage_changed = (not last) or (plan_info["stage"] != last.get("stage"))
+        last_alert_ts = float(last.get("last_alert_ts") or 0.0) if last else 0.0
+        cooldown_elapsed = (now_ts - last_alert_ts) >= ALERT_COOLDOWN_SECONDS
+        significant_move = abs(jump_pct) >= AI_MIN_JUMP_PCT and cooldown_elapsed
 
-        if last and not stage_changed:
+        if last and not stage_changed and not significant_move:
             continue
 
         alert_no = (last["alert_no"] + 1) if last else 1
@@ -882,10 +957,8 @@ def send_stock_cards(session_name, stocks, signal_label, stock_state, positive_o
         stock_news = fetch_stock_news(ticker)
         sec_summary, cik_val, _ = fetch_sec_filings_only(ticker)
 
-        rel_vol = str(stock.get("revol", "")).strip() or str(stock.get("rel_volume", "")).strip() or str(stock.get("relvolume", "")).strip()
-        float_val = str(stock.get("float", "")).strip()
-        change_str = str(stock.get("change", "-"))
-        vol_str = str(stock.get("volume", "-"))
+        rel_vol = get_stock_field(stock, "revol", "rel_volume", "relvolume", default="")
+        float_val = get_stock_field(stock, "float", default="")
 
         tech_ctx = {}
         ai_section = ""
@@ -899,8 +972,8 @@ def send_stock_cards(session_name, stocks, signal_label, stock_state, positive_o
                 ai_section = generate_ai_technical_note(
                     ticker=ticker,
                     price=price,
-                    change_str=change_str,
-                    volume_str=vol_str,
+                    change_str=change_raw,
+                    volume_str=vol_raw or "-",
                     rel_vol=rel_vol,
                     news_text=stock_news,
                     tech=tech_ctx,
@@ -912,27 +985,30 @@ def send_stock_cards(session_name, stocks, signal_label, stock_state, positive_o
         t1, t2, t3 = plan_info["t1"], plan_info["t2"], plan_info["t3"]
 
         tv_url = f"https://www.tradingview.com/chart/?symbol={ticker}"
-        sec_page_url = f"https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK={cik_val or ticker}&type=&dateb=&owner=include&count=40"
+        sec_page_url = (
+            f"https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany"
+            f"&CIK={cik_val or ticker}&type=&dateb=&owner=include&count=40"
+        )
 
         message_lines = [
             f"⚡ <b>{html.escape(plan_info['badge'])}</b> · <b>{html.escape(ticker)}</b> · {html.escape(session_name)} (#{alert_no})",
             f"📡 إشارة: <b>{html.escape(signal_label)}</b>",
             f"{html.escape(plan_info['status_line'])}\n",
-            f"💵 السعر الآن: <code>${price:.2f}</code> · 📈 <code>{html.escape(change_str)}</code>",
+            f"💵 السعر الآن: <code>${price:.2f}</code> · 📈 <code>{html.escape(change_raw)}</code>",
             f"📍 مستوى الاختراق/الدخول: <code>${entry_p:.2f}</code>{fmt_pct_from(entry_p, price)}",
             f"🛑 الوقف: <code>${stop_p:.2f}</code>{fmt_pct_from(price, stop_p)}",
             f"🎯 الهدف 1: <code>${t1:.2f}</code>{fmt_pct_from(price, t1)} · الهدف 2: <code>${t2:.2f}</code>{fmt_pct_from(price, t2)}",
             f"🚀 الهدف 3: <code>${t3:.2f}</code>{fmt_pct_from(price, t3)}\n",
-            f"📊 الحجم: <code>{html.escape(vol_str)}</code> · 🏭 <code>{html.escape(str(stock.get('sector', '-')))}</code>",
+            f"📊 الحجم: <code>{html.escape(vol_raw or '-')}</code> · 🏭 <code>{html.escape(str(stock.get('sector', '-')))}</code>",
             f"🏷️ الصناعة: <code>{html.escape(str(stock.get('industry', '-')))}</code>",
         ]
 
-        if rel_vol and rel_vol not in ["-", "nan", "None", ""]:
+        if rel_vol:
             status_text = get_rel_vol_status(rel_vol)
             status_suffix = f" ({status_text})" if status_text else ""
             message_lines.append(f"🔥 الحجم النسبي: <code>{html.escape(rel_vol)}</code>{status_suffix}")
 
-        if float_val and float_val not in ["-", "nan", "None", ""]:
+        if float_val:
             message_lines.append(f"🌊 الفلوت: <code>{html.escape(float_val)}</code>")
 
         message_lines.append(f"📰 أخبار اليوم: {html.escape(stock_news)}")
@@ -940,12 +1016,14 @@ def send_stock_cards(session_name, stocks, signal_label, stock_state, positive_o
         if ai_section:
             message_lines.append(ai_section)
 
-        message_lines.extend([
-            f"\n📌 <b>إدارة الصفقة:</b> {html.escape(plan_info['action_note'])}",
-            f"\n📄 <b>آخر إفصاحات SEC</b>",
-            f"{sec_summary}\n",
-            f"📈 <a href='{tv_url}'>TradingView</a> · 🏛️ <a href='{html.escape(sec_page_url)}'>SEC</a>",
-        ])
+        message_lines.extend(
+            [
+                f"\n📌 <b>إدارة الصفقة:</b> {html.escape(plan_info['action_note'])}",
+                "\n📄 <b>آخر إفصاحات SEC</b>",
+                f"{sec_summary}\n",
+                f"📈 <a href='{tv_url}'>TradingView</a> · 🏛️ <a href='{html.escape(sec_page_url)}'>SEC</a>",
+            ]
+        )
 
         message = "\n".join(message_lines)
 
@@ -962,6 +1040,7 @@ def send_stock_cards(session_name, stocks, signal_label, stock_state, positive_o
                 "t3": t3,
                 "t1_hit": plan_info["t1_hit"],
                 "t2_hit": plan_info["t2_hit"],
+                "last_alert_ts": time.time(),
             }
             sent += 1
             if on_sent:
@@ -1011,31 +1090,34 @@ def filter_signal_stocks(raw_stocks, session_key, positive_only=False, skip_tick
         if not ticker or ticker in skip_tickers:
             continue
 
-        price = to_float(stock.get("price"))
+        price = to_float(get_stock_field(stock, "price", "last", default=""))
         if price is None or price <= 0:
             continue
 
-        volume = to_float(stock.get("volume"))
+        volume = to_float(get_stock_field(stock, "volume", "vol", default=""))
         if volume is None or volume < min_volume:
             continue
 
         if is_excluded_sector(stock):
             continue
 
-        change_val = to_float(stock.get("change"))
+        change_raw = get_stock_field(stock, "change", "chg", default="0%")
+        change_val = to_float(change_raw)
         if positive_only and (change_val is None or change_val <= 0):
             continue
 
-        change_str = str(stock.get("change", "0%"))
+        change_str = change_raw
         if not change_str.startswith("+") and not change_str.startswith("-") and change_val and change_val > 0:
             change_str = "+" + change_str
 
-        valid.append({
-            "ticker": ticker,
-            "price": price,
-            "change": change_val if change_val is not None else 0.0,
-            "change_str": change_str,
-        })
+        valid.append(
+            {
+                "ticker": ticker,
+                "price": price,
+                "change": change_val if change_val is not None else 0.0,
+                "change_str": change_str,
+            }
+        )
     return valid
 
 
@@ -1055,19 +1137,36 @@ def build_summary_report(session_key, session_title, signals_data, state):
     last_summary_set = set(state.get("last_summary_tickers", []))
     seen_tickers = set()
 
-    gainers = filter_signal_stocks(signals_data.get("ta_topgainers", []), session_key, positive_only=True)
+    gainers = filter_signal_stocks(
+        signals_data.get("ta_topgainers", []), session_key, positive_only=True
+    )
     for s in gainers:
         seen_tickers.add(s["ticker"])
 
-    new_highs = filter_signal_stocks(signals_data.get("ta_newhigh", []), session_key, positive_only=True, skip_tickers=seen_tickers)
+    new_highs = filter_signal_stocks(
+        signals_data.get("ta_newhigh", []),
+        session_key,
+        positive_only=True,
+        skip_tickers=seen_tickers,
+    )
     for s in new_highs:
         seen_tickers.add(s["ticker"])
 
-    most_active = filter_signal_stocks(signals_data.get("ta_mostactive", []), session_key, positive_only=True, skip_tickers=seen_tickers)
+    most_active = filter_signal_stocks(
+        signals_data.get("ta_mostactive", []),
+        session_key,
+        positive_only=True,
+        skip_tickers=seen_tickers,
+    )
     for s in most_active:
         seen_tickers.add(s["ticker"])
 
-    unusual_vol = filter_signal_stocks(signals_data.get("ta_unusualvolume", []), session_key, positive_only=True, skip_tickers=seen_tickers)
+    unusual_vol = filter_signal_stocks(
+        signals_data.get("ta_unusualvolume", []),
+        session_key,
+        positive_only=True,
+        skip_tickers=seen_tickers,
+    )
 
     all_combined = gainers + new_highs + most_active + unusual_vol
 
@@ -1079,7 +1178,7 @@ def build_summary_report(session_key, session_title, signals_data, state):
 
     final_list = list(unique_dict.values())
     if not final_list:
-        return None
+        return None, []
 
     final_list.sort(key=lambda x: x["change"], reverse=True)
     top_20 = final_list[:20]
@@ -1089,9 +1188,7 @@ def build_summary_report(session_key, session_title, signals_data, state):
 
     current_tickers = [item["ticker"] for item in top_20]
 
-    lines = [
-        f"⏱️ <b>{session_title} · آخر 3 دقائق · {time_sa} بتوقيت السعودية</b>\n"
-    ]
+    lines = [f"⏱️ <b>{session_title} · آخر 3 دقائق · {time_sa} بتوقيت السعودية</b>\n"]
 
     for idx, item in enumerate(top_20, 1):
         t = item["ticker"]
@@ -1101,10 +1198,11 @@ def build_summary_report(session_key, session_title, signals_data, state):
         is_new = t not in last_summary_set
         new_mark = " 🆕" if is_new else ""
 
-        lines.append(f"{idx}. <a href='{tv_url}'>{t}</a> {ch_str} · ${item['price']:.2f}{new_mark}")
+        lines.append(
+            f"{idx}. <a href='{tv_url}'>{t}</a> {html.escape(ch_str)} · ${item['price']:.2f}{new_mark}"
+        )
 
-    state["last_summary_tickers"] = current_tickers
-    return "\n".join(lines)
+    return "\n".join(lines), current_tickers
 
 
 def run_individual_alerts(session_name, signals_data, state, deadline=None):
@@ -1157,88 +1255,112 @@ def seconds_to_next_session_start():
 
 
 def run_session_batch():
-    print(f"🚀 تشغيل الرادار (الجلسة: {RADAR_SESSION_ENV or 'AUTO'} | الحد الأقصى: {MAX_RUN_SECONDS} ثانية)...")
+    print(
+        f"🚀 تشغيل الرادار (الجلسة: {RADAR_SESSION_ENV or 'AUTO'} | الحد الأقصى: {MAX_RUN_SECONDS} ثانية)..."
+    )
     start_time = time.time()
     state = load_state()
     last_session_key = None
     next_tick = start_time
 
-    while True:
-        elapsed = time.time() - start_time
-        if elapsed >= MAX_RUN_SECONDS:
-            print("⏱️ تم الوصول للحد الزمني المحدد لهذه الجلسة/الدفعة؛ سيتم إغلاق التشغيل بنظافة.")
-            break
-
-        session_key, session_title = get_market_session_and_name()
-
-        if session_key:
-            if not state.get("was_open"):
-                send_telegram_message(f"🟢 <b>بدء رادار التداول الحركي لـ {session_title}</b>")
-                state["was_open"] = True
-            elif last_session_key and session_key != last_session_key:
-                send_telegram_message(f"🟢 <b>بدء رادار التداول الحركي لـ {session_title}</b>")
-
-            if session_key != last_session_key:
-                next_tick = time.time()
-            last_session_key = session_key
-
-            cycle_start = time.time()
-            max_end = start_time + MAX_RUN_SECONDS - 2
-            alert_deadline = min(cycle_start + max(30, INTERVAL_SECONDS - CYCLE_SAFETY_BUFFER), max_end)
-
-            try:
-                signals_data = fetch_all_signals()
-
-                print(f"⏳ جاري إنشاء وإرسال التقرير المجمع لـ ({session_title})...")
-                report_message = build_summary_report(session_key, session_title, signals_data, state)
-                if report_message:
-                    if send_telegram_message(report_message, parse_mode="HTML"):
-                        print("✅ تم إرسال التقرير المجمع بنجاح.")
-                        save_state(state)
-
-                print(f"⏳ فحص وإرسال التنبيهات الفردية لـ ({session_title})...")
-                run_individual_alerts(session_key, signals_data, state, deadline=alert_deadline)
-                save_state(state)
-            except Exception as e:
-                print(f"❌ خطأ في الدورة الحالية (سيستمر الرادار): {e}")
-
-            now = time.time()
-            next_tick += INTERVAL_SECONDS
-            while next_tick <= now:
-                next_tick += INTERVAL_SECONDS
-
-            wake_at = next_tick
-            to_boundary = seconds_to_next_session_start()
-            if to_boundary is not None:
-                wake_at = min(next_tick, now + to_boundary + 0.2)
-
-            if wake_at - start_time >= MAX_RUN_SECONDS:
-                print("⏱️ التحديث القادم يتجاوز الحد الزمني للجلسة الحالية؛ إنهاء الدفعة بنظافة.")
+    try:
+        while True:
+            elapsed = time.time() - start_time
+            if elapsed >= MAX_RUN_SECONDS:
+                print(
+                    "⏱️ تم الوصول للحد الزمني المحدد لهذه الجلسة/الدفعة؛ سيتم إغلاق التشغيل بنظافة."
+                )
                 break
 
-            sleep_for = max(0.0, wake_at - time.time())
-            print(f"💤 التحديث القادم بعد {int(sleep_for)} ثانية...")
-            time.sleep(sleep_for)
-        else:
-            if state.get("was_open"):
-                send_telegram_message("🔴 <b>انتهت فترات التداول بالكامل (إغلاق السوق). يتوقف الرادار الآن مؤقتاً لحين الجلسة القادمة.</b>")
-                state["was_open"] = False
-                state["last_summary_tickers"] = []
-                save_state(state)
+            session_key, session_title = get_market_session_and_name()
 
-            wait = seconds_to_next_session_start()
-            elapsed = time.time() - start_time
-            if wait is not None and elapsed + wait < MAX_RUN_SECONDS:
-                print(f"😴 السوق مغلق. الانتظار {int(wait)} ثانية حتى بداية الجلسة القادمة بالضبط.")
-                time.sleep(wait + 0.2)
-                last_session_key = None
-                continue
+            if session_key:
+                if not state.get("was_open"):
+                    if send_telegram_message(
+                        f"🟢 <b>بدء رادار التداول الحركي لـ {session_title}</b>"
+                    ):
+                        state["was_open"] = True
+                elif last_session_key and session_key != last_session_key:
+                    send_telegram_message(
+                        f"🟢 <b>بدء رادار التداول الحركي لـ {session_title}</b>"
+                    )
 
-            print("😴 السوق مغلق حالياً. إنهاء التشغيل بانتظار الجلسة القادمة.")
-            break
+                if session_key != last_session_key:
+                    next_tick = time.time()
+                last_session_key = session_key
 
-    save_state(state)
-    print("✅ انتهى التشغيل بنجاح.")
+                cycle_start = time.time()
+                max_end = start_time + MAX_RUN_SECONDS - 2
+                alert_deadline = min(
+                    cycle_start + max(30, INTERVAL_SECONDS - CYCLE_SAFETY_BUFFER), max_end
+                )
+
+                try:
+                    signals_data = fetch_all_signals()
+
+                    print(f"⏳ جاري إنشاء وإرسال التقرير المجمع لـ ({session_title})...")
+                    report_message, summary_tickers = build_summary_report(
+                        session_key, session_title, signals_data, state
+                    )
+                    if report_message:
+                        if send_telegram_message(report_message, parse_mode="HTML"):
+                            state["last_summary_tickers"] = summary_tickers
+                            print("✅ تم إرسال التقرير المجمع بنجاح.")
+                            save_state(state)
+
+                    print(f"⏳ فحص وإرسال التنبيهات الفردية لـ ({session_title})...")
+                    run_individual_alerts(
+                        session_key, signals_data, state, deadline=alert_deadline
+                    )
+                    save_state(state)
+                except Exception as e:
+                    print(f"❌ خطأ في الدورة الحالية (سيستمر الرادار): {e}")
+
+                now = time.time()
+                next_tick += INTERVAL_SECONDS
+                while next_tick <= now:
+                    next_tick += INTERVAL_SECONDS
+
+                wake_at = next_tick
+                to_boundary = seconds_to_next_session_start()
+                if to_boundary is not None:
+                    wake_at = min(next_tick, now + to_boundary + 0.2)
+
+                if wake_at - start_time >= MAX_RUN_SECONDS:
+                    print(
+                        "⏱️ التحديث القادم يتجاوز الحد الزمني للجلسة الحالية؛ إنهاء الدفعة بنظافة."
+                    )
+                    break
+
+                sleep_for = max(0.0, wake_at - time.time())
+                print(f"💤 التحديث القادم بعد {int(sleep_for)} ثانية...")
+                time.sleep(sleep_for)
+            else:
+                if state.get("was_open"):
+                    if send_telegram_message(
+                        "🔴 <b>انتهت فترات التداول بالكامل (إغلاق السوق). يتوقف الرادار الآن مؤقتاً لحين الجلسة القادمة.</b>"
+                    ):
+                        state["was_open"] = False
+                        state["last_summary_tickers"] = []
+                        save_state(state)
+
+                wait = seconds_to_next_session_start()
+                elapsed = time.time() - start_time
+                if wait is not None and elapsed + wait < MAX_RUN_SECONDS:
+                    print(
+                        f"😴 السوق مغلق. الانتظار {int(wait)} ثانية حتى بداية الجلسة القادمة بالضبط."
+                    )
+                    time.sleep(wait + 0.2)
+                    last_session_key = None
+                    continue
+
+                print("😴 السوق مغلق حالياً. إنهاء التشغيل بانتظار الجلسة القادمة.")
+                break
+    except KeyboardInterrupt:
+        print("\n🛑 تم إيقاف الرادار يدوياً؛ جاري حفظ الحالة...")
+    finally:
+        save_state(state)
+        print("✅ انتهى التشغيل بنجاح.")
 
 
 if __name__ == "__main__":
