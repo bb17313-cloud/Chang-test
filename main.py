@@ -292,13 +292,17 @@ def fetch_stock_news(ticker):
     return result
 
 
-def fetch_technical_context(ticker, current_price):
+def fetch_technical_context(ticker, current_price, session_name="Main Session"):
     now = time.time()
-    cached = _tech_cache.get(ticker)
-    if cached and (now - cached[0]) < 1800:
+    cache_key = f"{ticker}:{session_name}"
+    cached = _tech_cache.get(cache_key)
+    if cached and (now - cached[0]) < 300:
         return cached[1]
 
     context = {
+        "live_price": current_price,
+        "session_low": None,
+        "session_high": None,
         "prev_close": None,
         "last_high": None,
         "last_low": None,
@@ -317,7 +321,22 @@ def fetch_technical_context(ticker, current_price):
 
     if HAS_YFINANCE and yf is not None:
         try:
-            hist = yf.Ticker(ticker).history(period="2mo", interval="1d", auto_adjust=False)
+            tk = yf.Ticker(ticker)
+            hist = tk.history(period="2mo", interval="1d", auto_adjust=False)
+
+            # بيانات جلسة حية (تشمل ما قبل السوق وبعد الإغلاق عند الحاجة)
+            intraday = tk.history(period="2d", interval="5m", prepost=True, auto_adjust=False)
+            if intraday is not None and not intraday.empty:
+                intra_lows = [float(x) for x in intraday["Low"].dropna().tolist() if float(x) > 0]
+                intra_highs = [float(x) for x in intraday["High"].dropna().tolist() if float(x) > 0]
+                intra_closes = [float(x) for x in intraday["Close"].dropna().tolist() if float(x) > 0]
+                if intra_lows:
+                    context["session_low"] = round(min(intra_lows[-24:]), 2)
+                if intra_highs:
+                    context["session_high"] = round(max(intra_highs[-24:]), 2)
+                if intra_closes:
+                    context["live_price"] = round(intra_closes[-1], 2)
+
             if hist is not None and not hist.empty and len(hist) >= 2:
                 closes = [float(x) for x in hist["Close"].dropna().tolist()]
                 highs = [float(x) for x in hist["High"].dropna().tolist()]
@@ -361,22 +380,27 @@ def fetch_technical_context(ticker, current_price):
                 if swing_high_val is not None:
                     context["swing_high"] = round(swing_high_val, 2)
 
-                ref_close = context["prev_close"] or current_price
-                has_struct = (swing_low_val is not None) and (swing_low_val < ref_close * 0.985)
-                if has_struct:
-                    stop_val = swing_low_val * 0.995
-                elif atr_val is not None and current_price and current_price > 0:
-                    stop_val = current_price - atr_val * PLAN_ATR_MULT
-                else:
-                    stop_val = None
+                ref_price = current_price or context["live_price"] or context["prev_close"]
+                candidate_stops = []
+                if swing_low_val is not None and swing_low_val < ref_price:
+                    candidate_stops.append(swing_low_val * 0.995)
+                if context["session_low"] is not None and context["session_low"] < ref_price:
+                    candidate_stops.append(context["session_low"] * 0.995)
+                if atr_val is not None and ref_price and ref_price > 0:
+                    candidate_stops.append(ref_price - atr_val * PLAN_ATR_MULT)
 
-                if stop_val is not None and stop_val > 0:
+                valid_stops = [s for s in candidate_stops if 0 < s < ref_price]
+                if valid_stops:
+                    # أقرب وقف منطقي حقيقي أسفل السعر الحالي لتفادي وقف بعيد غير عملي
+                    stop_val = max(valid_stops)
+                    if ref_price - stop_val > ref_price * 0.12 and atr_val:
+                        stop_val = max(stop_val, ref_price - atr_val * PLAN_ATR_MULT)
                     context["final_stop"] = round(stop_val, 2)
 
                 watch_low_val = (
-                    swing_low_val
-                    if swing_low_val is not None
-                    else (lows[-2] if len(lows) >= 2 else None)
+                    context["session_low"]
+                    if context["session_low"] is not None
+                    else (swing_low_val if swing_low_val is not None else (lows[-2] if len(lows) >= 2 else None))
                 )
                 if watch_low_val is not None and watch_low_val > 0:
                     watch_high_val = watch_low_val * 1.028
@@ -389,7 +413,9 @@ def fetch_technical_context(ticker, current_price):
                 )
                 if base_p > 0:
                     brk_candidate = max(
-                        swing_high_val or 0.0, (highs[-2] if len(highs) >= 2 else 0.0)
+                        context["session_high"] or 0.0,
+                        swing_high_val or 0.0,
+                        (highs[-2] if len(highs) >= 2 else 0.0),
                     )
                     if brk_candidate and 0.92 * base_p <= brk_candidate <= 1.03 * base_p:
                         breakout_lvl = round(brk_candidate, 2)
@@ -421,7 +447,7 @@ def fetch_technical_context(ticker, current_price):
         except Exception as e:
             print(f"⚠️ تعذر جلب البيانات الفنية لـ {ticker}: {e}")
 
-    _tech_cache[ticker] = (now, context)
+    _tech_cache[cache_key] = (now, context)
     return context
 
 
@@ -433,10 +459,47 @@ def fmt_pct_from(base_val, target_val):
     return f" ({sign}{pct:.1f}%)"
 
 
-def determine_trade_stage(price, prev_entry):
+def compute_live_stop(price, high_p, entry_p, prev_stop, tech):
+    candidates = []
+    if tech:
+        if tech.get("final_stop") and 0 < float(tech["final_stop"]) < price:
+            candidates.append(float(tech["final_stop"]))
+        if tech.get("session_low") and 0 < float(tech["session_low"]) < price:
+            candidates.append(float(tech["session_low"]) * 0.995)
+        if tech.get("atr_14") and float(tech["atr_14"]) > 0:
+            atr_stop = price - float(tech["atr_14"]) * PLAN_ATR_MULT
+            if 0 < atr_stop < price:
+                candidates.append(atr_stop)
+
+    # وقف ديناميكي مرتبط بقمة السعر الحالية لتفادي وقف قديم غير واقعي
+    if high_p and high_p > price:
+        pullback_stop = high_p * 0.955
+        if 0 < pullback_stop < price:
+            candidates.append(pullback_stop)
+
+    if candidates:
+        live_s = max(candidates)
+        # لا نسمح بأن يكون الوقف أبعد من 12% عن السعر الحالي إلا إذا لم يتوفر أقرب
+        max_allowed_distance = price * 0.88
+        if live_s < max_allowed_distance:
+            tighter = [c for c in candidates if c >= max_allowed_distance]
+            live_s = max(tighter) if tighter else round(price * 0.95, 2)
+        if prev_stop and 0 < float(prev_stop) < price:
+            # نحدث الوقف للأعلى فقط إذا ارتفع مستوى الحماية، أو نصححه إذا كان غير منطقي/متأخر
+            if abs(price - float(prev_stop)) / price > 0.14:
+                return round(live_s, 2)
+            return round(max(float(prev_stop), live_s), 2)
+        return round(live_s, 2)
+
+    if prev_stop and 0 < float(prev_stop) < price and (price - float(prev_stop)) / price <= 0.14:
+        return round(float(prev_stop), 2)
+    return round(price * 0.95, 2)
+
+
+def determine_trade_stage(price, prev_entry, tech=None):
     if not prev_entry:
         breakout_lvl = round(price * 0.998, 2)
-        stop_lvl = round(price * 0.94, 2)
+        stop_lvl = compute_live_stop(price, price, breakout_lvl, None, tech)
         t1 = round(breakout_lvl * 1.05, 2)
         t2 = round(breakout_lvl * 1.11, 2)
         t3 = round(breakout_lvl * 1.18, 2)
@@ -456,8 +519,8 @@ def determine_trade_stage(price, prev_entry):
         }
 
     entry_p = float(prev_entry.get("entry_price") or price)
-    stop_p = float(prev_entry.get("stop_price") or round(entry_p * 0.94, 2))
     high_p = max(float(prev_entry.get("high_since_entry") or price), price)
+    stop_p = compute_live_stop(price, high_p, entry_p, prev_entry.get("stop_price"), tech)
     t1 = float(prev_entry.get("t1") or round(entry_p * 1.05, 2))
     t2 = float(prev_entry.get("t2") or round(entry_p * 1.11, 2))
     t3 = float(prev_entry.get("t3") or round(entry_p * 1.18, 2))
@@ -488,11 +551,11 @@ def determine_trade_stage(price, prev_entry):
     if price >= t2 and not t2_hit:
         t2_hit = True
         t1_hit = True
-        trail_stop = max(stop_p, round(t1, 2))
+        trail_stop = min(price * 0.99, max(stop_p, round(t1, 2)))
         return {
             "stage": "TARGET_HIT_TRAIL",
             "badge": "🎯 تحقق الهدف 2 · تحديث الوقف",
-            "status_line": f"✅ وصل السعر للهدف 2 (${t2:.2f}) · ارفع الوقف إلى ${trail_stop:.2f} لحماية الربح",
+            "status_line": f"✅ وصل السعر للهدف 2 (${t2:.2f}) · الوقف اللحظي عند ${trail_stop:.2f}",
             "entry_price": entry_p,
             "stop_price": trail_stop,
             "high_since_entry": high_p,
@@ -506,11 +569,11 @@ def determine_trade_stage(price, prev_entry):
 
     if price >= t1 and not t1_hit:
         t1_hit = True
-        trail_stop = max(stop_p, round(entry_p * 1.01, 2))
+        trail_stop = min(price * 0.99, max(stop_p, round(entry_p * 1.01, 2)))
         return {
             "stage": "TARGET_HIT_TRAIL",
             "badge": "🎯 تحقق الهدف 1 · حماية الربح",
-            "status_line": f"✅ تجاوز السعر الهدف 1 (${t1:.2f}) · ارفع الوقف إلى ${trail_stop:.2f}",
+            "status_line": f"✅ تجاوز السعر الهدف 1 (${t1:.2f}) · الوقف اللحظي عند ${trail_stop:.2f}",
             "entry_price": entry_p,
             "stop_price": trail_stop,
             "high_since_entry": high_p,
@@ -526,7 +589,7 @@ def determine_trade_stage(price, prev_entry):
         return {
             "stage": "RETEST_BELOW",
             "badge": "⚠️ رجوع تحت مستوى الاختراق",
-            "status_line": f"🟡 السعر عاد أسفل مستوى الاختراق ${entry_p:.2f} · الوقف مستمر عند ${stop_p:.2f}",
+            "status_line": f"🟡 السعر عاد أسفل مستوى الاختراق ${entry_p:.2f} · الوقف اللحظي عند ${stop_p:.2f}",
             "entry_price": entry_p,
             "stop_price": stop_p,
             "high_since_entry": high_p,
@@ -573,14 +636,20 @@ def determine_trade_stage(price, prev_entry):
     }
 
 
-def enrich_plan_with_technical(plan_info, tech):
+def enrich_plan_with_technical(plan_info, tech, price=None):
     if not tech:
         return plan_info
     if plan_info["stage"] == "EARLY_PLAN":
         if tech.get("breakout_level"):
             plan_info["entry_price"] = float(tech["breakout_level"])
-        if tech.get("final_stop"):
-            plan_info["stop_price"] = float(tech["final_stop"])
+        ref_p = price or plan_info["entry_price"]
+        plan_info["stop_price"] = compute_live_stop(
+            ref_p,
+            plan_info.get("high_since_entry") or ref_p,
+            plan_info["entry_price"],
+            plan_info.get("stop_price"),
+            tech,
+        )
         targets = tech.get("targets") or []
         if len(targets) >= 3:
             plan_info["t1"], plan_info["t2"], plan_info["t3"] = (
@@ -810,73 +879,16 @@ def get_sec_cik_map():
     return _cik_cache or {}
 
 
-def fetch_sec_filings_only(symbol):
+def get_sec_cik_only(symbol):
     symbol = symbol.upper().strip()
     now = time.time()
     cached = _sec_cache.get(symbol)
     if cached and (now - cached[0]) < 1800:
         return cached[1]
 
-    filings = []
-    cik_str_val = None
-    try:
-        cik_map = get_sec_cik_map()
-        cik_raw = cik_map.get(symbol)
-        if cik_raw:
-            cik_str_val = cik_raw
-            cik_padded = cik_raw.zfill(10)
-            sub_url = f"https://data.sec.gov/submissions/CIK{cik_padded}.json"
-            sub_res = sec_session.get(sub_url, timeout=8)
-            if sub_res.status_code == 200:
-                recent = sub_res.json().get("filings", {}).get("recent", {})
-                forms = recent.get("form", [])
-                accession_numbers = recent.get("accessionNumber", [])
-                primary_docs = recent.get("primaryDocument", [])
-                filing_dates = recent.get("filingDate", [])
-                filing_items = recent.get("items", [])
-                for i in range(min(5, len(forms))):
-                    f_form = forms[i]
-                    f_items = filing_items[i] if i < len(filing_items) else ""
-                    f_date = filing_dates[i]
-                    acc_num = accession_numbers[i]
-                    acc_clean = acc_num.replace("-", "")
-                    p_doc = primary_docs[i]
-                    if p_doc:
-                        filing_url = f"https://www.sec.gov/Archives/edgar/data/{cik_raw}/{acc_clean}/{p_doc}"
-                    else:
-                        filing_url = (
-                            f"https://www.sec.gov/Archives/edgar/data/{cik_raw}/{acc_clean}/{acc_num}-index.htm"
-                        )
-                    filings.append(
-                        {
-                            "form": f_form,
-                            "date": f_date,
-                            "url": filing_url,
-                            "accession": acc_num,
-                            "brief": get_sec_description(f_form, f_items),
-                        }
-                    )
-    except Exception as e:
-        print(f"⚠️ خطأ في جلب إفصاحات SEC لـ {symbol}: {e}")
-
-    sec_lines = []
-    seen_accessions = set()
-    latest_accession = ""
-    if filings:
-        latest_accession = filings[0]["accession"]
-        for f in filings:
-            if f["accession"] in seen_accessions:
-                continue
-            seen_accessions.add(f["accession"])
-            sec_lines.append(
-                f"• <a href='{f['url']}'>{html.escape(str(f['form']))}</a> · <code>{f['date']}</code> — {html.escape(f['brief'])}"
-            )
-            if len(sec_lines) >= 4:
-                break
-    sec_summary = "\n".join(sec_lines) if sec_lines else "• لا توجد إفصاحات حديثة"
-    output = (sec_summary, cik_str_val, latest_accession)
-    _sec_cache[symbol] = (now, output)
-    return output
+    cik_str_val = get_sec_cik_map().get(symbol)
+    _sec_cache[symbol] = (now, cik_str_val)
+    return cik_str_val
 
 
 def is_excluded_sector(stock):
@@ -943,11 +955,17 @@ def send_stock_cards(
             else 100.0
         )
 
-        plan_info = determine_trade_stage(price, last)
+        tech_ctx = fetch_technical_context(ticker, price, session_name=session_name)
+        plan_info = determine_trade_stage(price, last, tech=tech_ctx)
         stage_changed = (not last) or (plan_info["stage"] != last.get("stage"))
+        stop_changed = (
+            bool(last)
+            and last.get("stop_price") is not None
+            and abs(float(plan_info["stop_price"]) - float(last["stop_price"])) / max(price, 0.01) >= 0.025
+        )
         last_alert_ts = float(last.get("last_alert_ts") or 0.0) if last else 0.0
         cooldown_elapsed = (now_ts - last_alert_ts) >= ALERT_COOLDOWN_SECONDS
-        significant_move = abs(jump_pct) >= AI_MIN_JUMP_PCT and cooldown_elapsed
+        significant_move = (abs(jump_pct) >= AI_MIN_JUMP_PCT or stop_changed) and cooldown_elapsed
 
         if last and not stage_changed and not significant_move:
             continue
@@ -955,17 +973,15 @@ def send_stock_cards(
         alert_no = (last["alert_no"] + 1) if last else 1
 
         stock_news = fetch_stock_news(ticker)
-        sec_summary, cik_val, _ = fetch_sec_filings_only(ticker)
+        cik_val = get_sec_cik_only(ticker)
 
+        ai_section = ""
+        should_analyze = (alert_no == 1) or (abs(jump_pct) >= AI_MIN_JUMP_PCT)
         rel_vol = get_stock_field(stock, "revol", "rel_volume", "relvolume", default="")
         float_val = get_stock_field(stock, "float", default="")
 
-        tech_ctx = {}
-        ai_section = ""
-        should_analyze = (alert_no == 1) or (abs(jump_pct) >= AI_MIN_JUMP_PCT)
         if should_analyze:
-            tech_ctx = fetch_technical_context(ticker, price)
-            plan_info = enrich_plan_with_technical(plan_info, tech_ctx)
+            plan_info = enrich_plan_with_technical(plan_info, tech_ctx, price=price)
             if ai_budget is None or ai_budget["remaining"] > 0:
                 if ai_budget is not None:
                     ai_budget["remaining"] -= 1
@@ -996,9 +1012,10 @@ def send_stock_cards(
             f"{html.escape(plan_info['status_line'])}\n",
             f"💵 السعر الآن: <code>${price:.2f}</code> · 📈 <code>{html.escape(change_raw)}</code>",
             f"📍 مستوى الاختراق/الدخول: <code>${entry_p:.2f}</code>{fmt_pct_from(entry_p, price)}",
-            f"🛑 الوقف: <code>${stop_p:.2f}</code>{fmt_pct_from(price, stop_p)}",
-            f"🎯 الهدف 1: <code>${t1:.2f}</code>{fmt_pct_from(price, t1)} · الهدف 2: <code>${t2:.2f}</code>{fmt_pct_from(price, t2)}",
-            f"🚀 الهدف 3: <code>${t3:.2f}</code>{fmt_pct_from(price, t3)}\n",
+            f"🛑 الوقف: <code>${stop_p:.2f}</code>{fmt_pct_from(price, stop_p)}\n",
+            f"🎯 الهدف 1: <code>${t1:.2f}</code>{fmt_pct_from(price, t1)}",
+            f"2: <code>${t2:.2f}</code>{fmt_pct_from(price, t2)}",
+            f"🚀 3: <code>${t3:.2f}</code>{fmt_pct_from(price, t3)}\n",
             f"📊 الحجم: <code>{html.escape(vol_raw or '-')}</code> · 🏭 <code>{html.escape(str(stock.get('sector', '-')))}</code>",
             f"🏷️ الصناعة: <code>{html.escape(str(stock.get('industry', '-')))}</code>",
         ]
@@ -1016,13 +1033,8 @@ def send_stock_cards(
         if ai_section:
             message_lines.append(ai_section)
 
-        message_lines.extend(
-            [
-                f"\n📌 <b>إدارة الصفقة:</b> {html.escape(plan_info['action_note'])}",
-                "\n📄 <b>آخر إفصاحات SEC</b>",
-                f"{sec_summary}\n",
-                f"📈 <a href='{tv_url}'>TradingView</a> · 🏛️ <a href='{html.escape(sec_page_url)}'>SEC</a>",
-            ]
+        message_lines.append(
+            f"\n📈 <a href='{tv_url}'>TradingView</a> · 🏛️ <a href='{html.escape(sec_page_url)}'>SEC</a>"
         )
 
         message = "\n".join(message_lines)
