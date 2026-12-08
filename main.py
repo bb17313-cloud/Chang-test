@@ -1,4 +1,3 @@
-
 import html
 import json
 import os
@@ -223,6 +222,12 @@ def fmt_pct_from(base_val, target_val):
         return ""
     pct = (target_val - base_val) / base_val * 100.0
     return f" ({pct:+.1f}%)"
+
+
+def fmt_target_pct(price, target):
+    if price and target is not None and target <= price:
+        return " ✅ تم تحقيقه"
+    return fmt_pct_from(price, target)
 
 
 def get_rel_vol_status(value):
@@ -644,6 +649,25 @@ def compute_live_stop(price, high_price, entry_price, previous_stop, tech):
     return round(price * 0.95, 2)
 
 
+TARGET_STEPS = (1.05, 1.11, 1.18)  # نفس مضاعفات الأهداف الأصلية
+
+
+def roll_targets_forward(price, t1, t2, t3, max_rolls=60):
+    """
+    إذا تجاوز السعر الهدف الثالث، تُبنى سلسلة أهداف جديدة فوق السعر
+    بنفس النسب (5% / 11% / 18%) بدءاً من الهدف الثالث القديم.
+    """
+    rolled = False
+    if not t3 or t3 <= 0:
+        return t1, t2, t3, rolled
+    for _ in range(max_rolls):
+        if price < t3:
+            break
+        t1, t2, t3 = (round(t3 * m, 4) for m in TARGET_STEPS)
+        rolled = True
+    return t1, t2, t3, rolled
+
+
 def determine_trade_stage(price, previous, tech=None):
     if not previous:
         entry = round(price * 0.998, 2)
@@ -671,6 +695,12 @@ def determine_trade_stage(price, previous, tech=None):
     t3 = float(previous.get("t3") or entry * 1.18)
     t1_hit = bool(previous.get("t1_hit", False))
     t2_hit = bool(previous.get("t2_hit", False))
+
+    t1, t2, t3, rolled = roll_targets_forward(price, t1, t2, t3)
+    if rolled:
+        t1_hit = False
+        t2_hit = False
+
     extension = (price - entry) / entry * 100 if entry > 0 else 0
 
     common = {
@@ -1262,9 +1292,9 @@ def send_stock_cards(
             f"📈 <code>{html.escape(change_raw)}</code>",
             f"📍 المستوى المرجعي: <code>${entry:.2f}</code>{fmt_pct_from(entry, price)}",
             f"🛑 الوقف الحسابي: <code>${stop:.2f}</code>{fmt_pct_from(price, stop)}",
-            f"🎯 الهدف 1: <code>${t1:.2f}</code>{fmt_pct_from(price, t1)}",
-            f"🎯 الهدف 2: <code>${t2:.2f}</code>{fmt_pct_from(price, t2)}",
-            f"🚀 الهدف 3: <code>${t3:.2f}</code>{fmt_pct_from(price, t3)}",
+            f"🎯 الهدف 1: <code>${t1:.2f}</code>{fmt_target_pct(price, t1)}",
+            f"🎯 الهدف 2: <code>${t2:.2f}</code>{fmt_target_pct(price, t2)}",
+            f"🚀 الهدف 3: <code>${t3:.2f}</code>{fmt_target_pct(price, t3)}",
             f"📊 الحجم: <code>{html.escape(volume_raw or '-')}</code> · "
             f"🏭 <code>{html.escape(str(stock.get('sector', '-')))}</code>",
             f"🏷️ الصناعة: <code>{html.escape(str(stock.get('industry', '-')))}</code>",
