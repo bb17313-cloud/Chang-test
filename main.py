@@ -1,4 +1,5 @@
 import html
+import io
 import json
 import os
 import random
@@ -141,6 +142,8 @@ def load_state():
         "stocks": {},
         "last_summary_tickers": [],
         "was_open": False,
+        "perf_log": {},
+        "perf_report_date": None,
     }
     if not os.path.exists(STATE_FILE):
         return default_state
@@ -155,6 +158,8 @@ def load_state():
             "stocks": data.get("stocks", {}),
             "last_summary_tickers": data.get("last_summary_tickers", []),
             "was_open": bool(data.get("was_open", False)),
+            "perf_log": data.get("perf_log", {}),
+            "perf_report_date": data.get("perf_report_date"),
         }
     except Exception as exc:
         print(f"⚠️ تعذر قراءة ملف الحالة: {exc}")
@@ -1204,7 +1209,7 @@ def get_min_volume(session_name):
 def send_stock_cards(
     session_name, stocks, signal_label, stock_state,
     positive_only=False, skip_tickers=None, deadline=None,
-    on_sent=None, ai_budget=None
+    on_sent=None, ai_budget=None, perf_log=None
 ):
     sent = 0
     skip_tickers = skip_tickers or set()
@@ -1342,6 +1347,7 @@ def send_stock_cards(
                 "t2_hit": plan["t2_hit"],
                 "last_alert_ts": time.time(),
             }
+            record_opportunity(perf_log, ticker, price, entry, stop, (t1, t2, t3))
             sent += 1
             if on_sent:
                 on_sent()
@@ -1462,7 +1468,8 @@ def run_individual_alerts(session_name, signals_data, state, deadline=None):
         send_stock_cards(
             session_name, batch, label, stock_state,
             positive_only=positive_only, skip_tickers=seen,
-            deadline=deadline, on_sent=persist, ai_budget=ai_budget
+            deadline=deadline, on_sent=persist, ai_budget=ai_budget,
+            perf_log=state.setdefault("perf_log", {})
         )
         for stock in batch:
             ticker = str(stock.get("row_key", "")).strip().upper()
@@ -1487,6 +1494,257 @@ def seconds_to_next_session_start():
     return None
 
 
+# ---------------------------------------------------------------------------
+# Performance report at regular-session close (16:00 New York)
+# ---------------------------------------------------------------------------
+
+NY = pytz.timezone("America/New_York")
+SA = pytz.timezone("Asia/Riyadh")
+ROWS_PER_IMAGE = 40
+DAYS_AR = ["الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد"]
+
+
+def record_opportunity(perf_log, ticker, price, entry, stop, targets):
+    """يحفظ أول تنبيه للسهم في اليوم (قبل الإغلاق فقط) بدون تعديله لاحقاً."""
+    now = datetime.now(NY)
+    if perf_log is None or ticker in perf_log or now.hour >= 16:
+        return
+    perf_log[ticker] = {
+        "ts": time.time(),
+        "price": price,
+        # لا يمكن الشراء بأقل من السعر وقت التنبيه
+        "entry": max(entry, price),
+        "stop": stop,
+        "targets": list(targets),
+    }
+
+
+def _fetch_bars(ticker, start_ts, day):
+    import yfinance as yf
+    frame = yf.Ticker(ticker).history(
+        start=day.isoformat(), end=(day + timedelta(days=1)).isoformat(),
+        interval="1m", prepost=True, auto_adjust=False,
+    )
+    bars = []
+    for stamp, row in frame.iterrows():
+        local = stamp.tz_convert(NY)
+        # نبدأ من أول دقيقة كاملة بعد التنبيه وننتهي عند الإغلاق
+        if local.date() != day or local.hour >= 16 or local.timestamp() < start_ts:
+            continue
+        high, low = float(row["High"]), float(row["Low"])
+        if high > 0 and low > 0:
+            bars.append((high, low))
+    return bars
+
+
+def evaluate(item, bars):
+    entry, stop = item["entry"], item["stop"]
+    entered = entry <= item["price"]
+    high, hits, stopped = entry, [], False
+    for bar_high, bar_low in bars:
+        if not entered:
+            if bar_high < entry:
+                continue
+            entered = True
+        # إذا لمست الشمعة الوقف قبل تحقيق أي هدف نحسبه وقفاً (تقدير متحفظ)
+        if bar_low <= stop:
+            stopped = True
+            break
+        high = max(high, bar_high)
+        hits = [t for t in item["targets"] if high >= t]
+    if not entered:
+        return {"status": "cancelled"}
+    status = "hit" if hits else ("stopped" if stopped else "open")
+    return {"status": status, "entry": entry, "high": high, "hits": hits,
+            "pct": (high - entry) / entry * 100}
+
+
+def _price(value):
+    return f"${value:.4f}" if value < 1 else f"${value:.2f}"
+
+
+def render_image(rows, stats, page_rows, first_no):
+    from PIL import Image, ImageDraw, ImageFont, features
+    if not features.check("raqm"):
+        raise RuntimeError("Pillow بدون دعم العربية (raqm)")
+
+    def font(size, bold=True):
+        name = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
+        return ImageFont.truetype(f"/usr/share/fonts/truetype/dejavu/{name}", size)
+
+    width, row_h, top = 1600, 40, 150
+    height = max(top + 50 + row_h * len(page_rows) + 70, 900)
+    img = Image.new("RGB", (width, height), "#050d1f")
+    draw = ImageDraw.Draw(img)
+    white, green, red, yellow, line = "#ffffff", "#22c55e", "#ef4444", "#facc15", "#274066"
+
+    def text(x, y, value, size=22, color=white, bold=True):
+        arabic = any("\u0600" <= c <= "\u06ff" for c in value)
+        draw.text((x, y), value, font=font(size, bold), fill=color, anchor="mm",
+                  direction="rtl" if arabic else "ltr")
+
+    def box(x1, y1, x2, y2, fill="#0b1a33"):
+        draw.rounded_rectangle((x1, y1, x2, y2), radius=12, fill=fill, outline=line, width=2)
+
+    now_sa = datetime.now(SA)
+    day = datetime.now(NY).date()
+    text(width // 2, 60, "إحصائيات الرادار", 52, yellow)
+    box(20, 30, 390, 95)
+    text(205, 63, f"{DAYS_AR[day.weekday()]}  {day:%d-%m-%Y}", 24)
+    box(1180, 30, 1580, 95)
+    text(1380, 63, f"الساعة {now_sa:%H:%M} بتوقيت السعودية", 22)
+
+    # ملخص الأداء (العمود الأيمن)
+    box(1150, 120, 1580, 390)
+    text(1365, 150, "ملخص الأداء", 30)
+    cards = [("الفرص المطروحة", stats["total"]), ("الصفقات المفعلة", len(rows)),
+             ("حققت الأهداف", stats["hit"]), ("ملغاة قبل الدخول", stats["cancelled"])]
+    for i, (label, value) in enumerate(cards):
+        x = 1370 if i % 2 == 0 else 1162
+        y = 180 + (i // 2) * 100
+        box(x, y, x + 198, y + 90)
+        text(x + 99, y + 28, label, 19)
+        text(x + 99, y + 64, str(value), 34, green if i == 2 else white)
+
+    rate = stats["hit"] / len(rows) * 100 if rows else 0
+    box(1150, 405, 1580, 660)
+    text(1365, 435, "نسبة تحقيق الأهداف", 28)
+    ring = (1170, 465, 1350, 645)
+    angle = -90
+    for count, color in ((stats["hit"], green), (stats["stopped"], red), (stats["open"], yellow)):
+        sweep = 360 * count / len(rows) if rows else 0
+        if sweep:
+            draw.arc(ring, angle, angle + sweep, fill=color, width=20)
+        angle += sweep
+    text(1260, 555, f"{rate:.1f}%", 32)
+    legend = [("حققت", stats["hit"], green), ("ضربت الوقف", stats["stopped"], red),
+              ("لم تحسم", stats["open"], yellow)]
+    for i, (label, count, color) in enumerate(legend):
+        y = 505 + i * 50
+        draw.ellipse((1545, y - 8, 1561, y + 8), fill=color)
+        text(1455, y, f"{label}: {count}", 21)
+
+    box(1150, 675, 1580, 850)
+    text(1365, 705, "أبرز الأرقام", 28)
+    if rows:
+        best = max(rows, key=lambda r: r["pct"])
+        most = max(rows, key=lambda r: len(r["hits"]))
+        pricey = max(rows, key=lambda r: r["high"])
+        tops = [("أعلى صعود", f"+{best['pct']:.1f}%", best["ticker"]),
+                ("أكثر أهداف", str(len(most["hits"])), most["ticker"]),
+                ("أعلى سعر", _price(pricey["high"]), pricey["ticker"])]
+        for i, (label, value, ticker) in enumerate(tops):
+            x = 1162 + i * 139
+            box(x, 730, x + 128, 840)
+            text(x + 64, 752, label, 18)
+            text(x + 64, 788, value, 22, green)
+            text(x + 64, 820, ticker, 18)
+
+    # الجدول: (العنوان، بداية العمود، نهايته) من اليمين لليسار
+    cols = [("#", 1060, 1130), ("السهم", 900, 1060), ("سعر الدخول", 750, 900),
+            ("الأهداف المحققة", 320, 750), ("أعلى سعر", 170, 320), ("نسبة الصعود", 20, 170)]
+    box(20, 120, 1130, top + 30 + row_h * len(page_rows) + 10)
+    for label, x1, x2 in cols:
+        text((x1 + x2) // 2, top, label, 22)
+    for i, row in enumerate(page_rows):
+        y = top + 30 + i * row_h
+        mid = y + row_h // 2
+        color = {"hit": green, "stopped": red, "open": yellow}[row["status"]]
+        draw.line((20, y, 1130, y), fill=line, width=1)
+        draw.rectangle((22, y + 2, 168, y + row_h - 2),
+                       fill={"hit": "#0d3b22", "stopped": "#431418", "open": "#3d3508"}[row["status"]])
+        hits = " • ".join(_price(t) for t in row["hits"])
+        if not hits:
+            hits = "لم يحقق" if row["status"] == "stopped" else "قيد المتابعة"
+        text(1095, mid, str(first_no + i), 20)
+        text(980, mid, row["ticker"], 22)
+        draw.ellipse((1032, mid - 9, 1050, mid + 9), fill=color)
+        text(825, mid, _price(row["entry"]), 21)
+        text(535, mid, hits, 21, white if row["hits"] else color)
+        text(245, mid, _price(row["high"]), 21)
+        text(95, mid, f"+{row['pct']:.1f}%", 22)
+
+    footer = "آلي من شموع الدقيقة (Yahoo) وقد يختلف عن التنفيذ الفعلي"
+    if stats["missing"]:
+        footer += f" · بدون بيانات: {stats['missing']}"
+    text(575, height - 30, footer, 20, "#94a3b8", False)
+
+    buffer = io.BytesIO()
+    img.save(buffer, "PNG")
+    return buffer.getvalue()
+
+
+def _text_report(rows, stats):
+    rate = stats["hit"] / len(rows) * 100 if rows else 0
+    lines = [
+        "🎯 <b>إحصائيات الرادار · إغلاق الجلسة الرئيسية</b>",
+        f"الفرص: {stats['total']} · المفعلة: {len(rows)} · ملغاة: {stats['cancelled']}",
+        f"✅ {stats['hit']} · ❌ {stats['stopped']} · 🟡 {stats['open']} · النسبة {rate:.1f}%\n",
+    ]
+    icons = {"hit": "✅", "stopped": "❌", "open": "🟡"}
+    for i, r in enumerate(rows, 1):
+        lines.append(f"{i}. {icons[r['status']]} {r['ticker']} · دخول {_price(r['entry'])} · "
+                     f"أعلى {_price(r['high'])} · +{r['pct']:.1f}% · أهداف {len(r['hits'])}")
+    return lines
+
+
+def send_performance_report(state, token, chat_id, save_state, send_message):
+    now = datetime.now(NY)
+    today = now.date()
+    if now.weekday() >= 5 or (now.hour, now.minute) < (16, 2):
+        return
+    perf_log = state.get("perf_log") or {}
+    if not perf_log or state.get("perf_report_date") == today.isoformat():
+        return
+
+    try:
+        rows, missing, cancelled = [], 0, 0
+        for ticker, item in perf_log.items():
+            try:
+                bars = _fetch_bars(ticker, item["ts"], today)
+            except Exception as exc:
+                print(f"⚠️ تقرير الأداء {ticker}: {exc}")
+                bars = []
+            if not bars:
+                missing += 1
+                continue
+            result = evaluate(item, bars)
+            if result["status"] == "cancelled":
+                cancelled += 1
+            else:
+                rows.append({"ticker": ticker, **result})
+        if missing == len(perf_log):
+            print("⚠️ لا توجد بيانات للتقرير؛ إعادة المحاولة في الدورة التالية.")
+            return
+
+        rows.sort(key=lambda r: r["pct"], reverse=True)
+        stats = {"total": len(perf_log), "cancelled": cancelled, "missing": missing}
+        for key in ("hit", "stopped", "open"):
+            stats[key] = sum(r["status"] == key for r in rows)
+
+        try:
+            for start in range(0, max(len(rows), 1), ROWS_PER_IMAGE):
+                png = render_image(rows, stats, rows[start:start + ROWS_PER_IMAGE], start + 1)
+                response = requests.post(
+                    f"https://api.telegram.org/bot{token}/sendPhoto",
+                    data={"chat_id": chat_id},
+                    files={"photo": ("report.png", png, "image/png")}, timeout=30,
+                )
+                response.raise_for_status()
+        except Exception as exc:
+            # لا نطبع الرابط لأنه يحتوي على التوكن
+            print(f"⚠️ تعذر إرسال صورة التقرير ({type(exc).__name__})؛ إرسال نصي.")
+            lines = _text_report(rows, stats)
+            for start in range(0, len(lines), 40):
+                if not send_message("\n".join(lines[start:start + 40])):
+                    return
+
+        state["perf_report_date"] = today.isoformat()
+        save_state(state)
+    except Exception as exc:
+        print(f"⚠️ تقرير الأداء: {exc}")
+
+
 def run_session_batch():
     print(
         f"🚀 Stock Radar | session={RADAR_SESSION_ENV or 'AUTO'} | "
@@ -1499,6 +1757,7 @@ def run_session_batch():
 
     try:
         while time.time() - start < MAX_RUN_SECONDS:
+            send_performance_report(state, BOT_TOKEN, CHAT_ID, save_state, send_telegram_message)
             session_key, session_title = get_market_session_and_name()
 
             if session_key:
