@@ -4,6 +4,7 @@ import json
 import os
 import random
 import re
+import sys
 import time
 from datetime import datetime, timedelta
 from html.parser import HTMLParser
@@ -52,7 +53,8 @@ LATE_ENTRY_PCT = float(os.getenv("LATE_ENTRY_PCT", "8.0"))
 STATE_FILE = os.getenv("RADAR_STATE_FILE", "radar_state.json")
 RADAR_SESSION_ENV = (os.getenv("RADAR_SESSION") or "").strip().upper()
 INTERVAL_SECONDS = int(os.getenv("RADAR_INTERVAL_SECONDS", "180"))
-MAX_RUN_SECONDS = int(os.getenv("RADAR_MAX_RUN_SECONDS", "3600"))
+# اجعل القيمة 0 للتشغيل المستمر 24/7 على سيرفر دائم، أو حدد الثواني في GitHub Actions
+MAX_RUN_SECONDS = int(os.getenv("RADAR_MAX_RUN_SECONDS", "0"))
 CYCLE_SAFETY_BUFFER = int(os.getenv("RADAR_CYCLE_BUFFER", "20"))
 
 SEC_USER_AGENT = os.getenv(
@@ -257,7 +259,7 @@ def is_excluded_sector(stock):
 
 # ---------------------------------------------------------------------------
 # Finviz scanner
-# --------------------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
 
 class FinvizRowsParser(HTMLParser):
     def __init__(self):
@@ -395,10 +397,6 @@ def _safe_float(value):
 
 
 def calculate_session_vwap(intraday):
-    """
-    VWAP = sum(typical_price * volume) / sum(volume).
-    Uses today's available intraday bars only. Yahoo bars may be delayed.
-    """
     if intraday is None or intraday.empty:
         return None, 0
     frame = intraday.copy()
@@ -410,7 +408,6 @@ def calculate_session_vwap(intraday):
         today_ny = datetime.now(pytz.timezone("America/New_York")).date()
         frame = frame[[x.date() == today_ny for x in frame.index]]
     except Exception:
-        # If date conversion fails, do not silently call a multi-day VWAP "session VWAP".
         return None, 0
 
     if frame.empty or not {"High", "Low", "Close", "Volume"}.issubset(frame.columns):
@@ -613,8 +610,8 @@ def fetch_technical_context(ticker, current_price, session_name="Main Session"):
 
 
 # ---------------------------------------------------------------------------
-# Trade-stage tracking — same alert stages and target logic
-# --------------------------------------------------------------------------------------
+# Trade-stage tracking
+# ---------------------------------------------------------------------------
 
 def compute_live_stop(price, high_price, entry_price, previous_stop, tech):
     candidates = []
@@ -654,14 +651,10 @@ def compute_live_stop(price, high_price, entry_price, previous_stop, tech):
     return round(price * 0.95, 2)
 
 
-TARGET_STEPS = (1.05, 1.11, 1.18)  # نفس مضاعفات الأهداف الأصلية
+TARGET_STEPS = (1.05, 1.11, 1.18)
 
 
 def roll_targets_forward(price, t1, t2, t3, max_rolls=60):
-    """
-    إذا تجاوز السعر الهدف الثالث، تُبنى سلسلة أهداف جديدة فوق السعر
-    بنفس النسب (5% / 11% / 18%) بدءاً من الهدف الثالث القديم.
-    """
     rolled = False
     if not t3 or t3 <= 0:
         return t1, t2, t3, rolled
@@ -936,8 +929,6 @@ def fetch_sec_filings(ticker, cik=None, lookback_days=120):
             filings.append(row)
 
             upper_form = str(form).upper()
-            # These forms indicate registrations/offerings; they do NOT prove
-            # that shares were actually sold or that dilution has occurred.
             if (
                 upper_form.startswith(("S-1", "S-3", "F-1", "F-3", "424B"))
                 or (upper_form == "8-K" and "3.02" in str(items))
@@ -1019,9 +1010,6 @@ def fetch_finra_daily_short_volume(ticker, max_lookback_days=7):
             }
             _finra_ticker_cache[ticker] = (time.time(), result)
             return result
-
-        # A published daily file was found but this symbol was absent.
-        # Continue to the previous trading day, rather than stopping here.
 
     _finra_ticker_cache[ticker] = (time.time(), None)
     return None
@@ -1178,7 +1166,6 @@ def send_telegram_message(message, parse_mode="HTML"):
         print("❌ BOT_TOKEN أو CHAT_ID غير مضبوط.")
         return False
 
-    # Telegram message limit is 4096 characters; keep a safety margin.
     if len(message) > 4000:
         message = message[:3970] + "\n…"
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
@@ -1505,14 +1492,12 @@ DAYS_AR = ["الاثنين", "الثلاثاء", "الأربعاء", "الخمي
 
 
 def record_opportunity(perf_log, ticker, price, entry, stop, targets):
-    """يحفظ أول تنبيه للسهم في اليوم (قبل الإغلاق فقط) بدون تعديله لاحقاً."""
     now = datetime.now(NY)
     if perf_log is None or ticker in perf_log or now.hour >= 16:
         return
     perf_log[ticker] = {
         "ts": time.time(),
         "price": price,
-        # لا يمكن الشراء بأقل من السعر وقت التنبيه
         "entry": max(entry, price),
         "stop": stop,
         "targets": list(targets),
@@ -1528,7 +1513,6 @@ def _fetch_bars(ticker, start_ts, day):
     bars = []
     for stamp, row in frame.iterrows():
         local = stamp.tz_convert(NY)
-        # نبدأ من أول دقيقة كاملة بعد التنبيه وننتهي عند الإغلاق
         if local.date() != day or local.hour >= 16 or local.timestamp() < start_ts:
             continue
         high, low = float(row["High"]), float(row["Low"])
@@ -1546,7 +1530,6 @@ def evaluate(item, bars):
             if bar_high < entry:
                 continue
             entered = True
-        # إذا لمست الشمعة الوقف قبل تحقيق أي هدف نحسبه وقفاً (تقدير متحفظ)
         if bar_low <= stop:
             stopped = True
             break
@@ -1594,7 +1577,6 @@ def render_image(rows, stats, page_rows, first_no):
     box(1180, 30, 1580, 95)
     text(1380, 63, f"الساعة {now_sa:%H:%M} بتوقيت السعودية", 22)
 
-    # ملخص الأداء (العمود الأيمن)
     box(1150, 120, 1580, 390)
     text(1365, 150, "ملخص الأداء", 30)
     cards = [("الفرص المطروحة", stats["total"]), ("الصفقات المفعلة", len(rows)),
@@ -1640,7 +1622,6 @@ def render_image(rows, stats, page_rows, first_no):
             text(x + 64, 788, value, 22, green)
             text(x + 64, 820, ticker, 18)
 
-    # الجدول: (العنوان، بداية العمود، نهايته) من اليمين لليسار
     cols = [("#", 1060, 1130), ("السهم", 900, 1060), ("سعر الدخول", 750, 900),
             ("الأهداف المحققة", 320, 750), ("أعلى سعر", 170, 320), ("نسبة الصعود", 20, 170)]
     box(20, 120, 1130, top + 30 + row_h * len(page_rows) + 10)
@@ -1732,7 +1713,6 @@ def send_performance_report(state, token, chat_id, save_state, send_message):
                 )
                 response.raise_for_status()
         except Exception as exc:
-            # لا نطبع الرابط لأنه يحتوي على التوكن
             print(f"⚠️ تعذر إرسال صورة التقرير ({type(exc).__name__})؛ إرسال نصي.")
             lines = _text_report(rows, stats)
             for start in range(0, len(lines), 40):
@@ -1746,21 +1726,32 @@ def send_performance_report(state, token, chat_id, save_state, send_message):
 
 
 def run_session_batch():
+    mode_label = "24/7 مستمر" if MAX_RUN_SECONDS <= 0 else f"{MAX_RUN_SECONDS}s"
     print(
         f"🚀 Stock Radar | session={RADAR_SESSION_ENV or 'AUTO'} | "
-        f"max_runtime={MAX_RUN_SECONDS}s | interval={INTERVAL_SECONDS}s"
+        f"max_runtime={mode_label} | interval={INTERVAL_SECONDS}s"
     )
     start = time.time()
     state = load_state()
     last_session = None
     next_tick = start
 
+    def within_runtime():
+        return MAX_RUN_SECONDS <= 0 or (time.time() - start < MAX_RUN_SECONDS)
+
     try:
-        while time.time() - start < MAX_RUN_SECONDS:
+        while within_runtime():
             send_performance_report(state, BOT_TOKEN, CHAT_ID, save_state, send_telegram_message)
             session_key, session_title = get_market_session_and_name()
 
             if session_key:
+                # إعادة تهيئة حالة اليوم تلقائياً إذا عبر منتصف الليل أثناء التشغيل المستمر
+                today_ny = datetime.now(NY).strftime("%Y-%m-%d")
+                if state.get("date") != today_ny:
+                    tg_offset = state.get("tg_offset", 0)
+                    state = load_state()
+                    state["tg_offset"] = tg_offset
+
                 if not state.get("was_open"):
                     if send_telegram_message(
                         f"🟢 <b>بدء رادار التداول الحركي: {html.escape(session_title)}</b>"
@@ -1777,11 +1768,14 @@ def run_session_batch():
                 last_session = session_key
 
                 cycle_start = time.time()
-                max_end = start + MAX_RUN_SECONDS - 2
-                deadline = min(
-                    cycle_start + max(30, INTERVAL_SECONDS - CYCLE_SAFETY_BUFFER),
-                    max_end
-                )
+                if MAX_RUN_SECONDS > 0:
+                    max_end = start + MAX_RUN_SECONDS - 2
+                    deadline = min(
+                        cycle_start + max(30, INTERVAL_SECONDS - CYCLE_SAFETY_BUFFER),
+                        max_end
+                    )
+                else:
+                    deadline = cycle_start + max(30, INTERVAL_SECONDS - CYCLE_SAFETY_BUFFER)
 
                 try:
                     data = fetch_all_signals()
@@ -1807,7 +1801,7 @@ def run_session_batch():
                 boundary = seconds_to_next_session_start()
                 if boundary is not None:
                     wake_at = min(wake_at, now + boundary + 0.2)
-                if wake_at - start >= MAX_RUN_SECONDS:
+                if MAX_RUN_SECONDS > 0 and (wake_at - start >= MAX_RUN_SECONDS):
                     break
                 sleep_for = max(0, wake_at - time.time())
                 print(f"💤 الدورة التالية بعد {int(sleep_for)} ثانية.")
@@ -1816,21 +1810,26 @@ def run_session_batch():
             else:
                 if state.get("was_open"):
                     send_telegram_message(
-                        "🔴 <b>انتهت فترة التداول الحالية. يتوقف الرادار حتى الجلسة القادمة.</b>"
+                        "🔴 <b>انتهت فترة التداول الحالية. الرادار في وضع الاستعداد والرد على التقارير حتى الجلسة القادمة.</b>"
                     )
                     state["was_open"] = False
                     state["last_summary_tickers"] = []
                     save_state(state)
 
                 wait = seconds_to_next_session_start()
-                elapsed = time.time() - start
-                if wait is not None and elapsed + wait < MAX_RUN_SECONDS:
-                    print(f"😴 السوق مغلق؛ الانتظار {int(wait)} ثانية.")
-                    time.sleep(wait + 0.2)
-                    last_session = None
-                    continue
-                print("😴 السوق مغلق. إنهاء التشغيل.")
-                break
+                if MAX_RUN_SECONDS > 0:
+                    elapsed = time.time() - start
+                    remaining = MAX_RUN_SECONDS - elapsed
+                    if remaining <= 2:
+                        break
+                    sleep_chunk = min(wait + 0.2 if wait else 60, remaining - 1)
+                else:
+                    # في وضع التشغيل المستمر ننتظر على دفعات (مثلاً 60 ثانية) مع استمرار الرد على أوامر تيليجرام
+                    sleep_chunk = min(wait + 0.2 if wait else 60, 60)
+
+                print(f"😴 السوق مغلق (الرد على التقارير نشط)؛ فحص الجلسة بعد {int(sleep_chunk)} ثانية.")
+                time.sleep(sleep_chunk)
+                last_session = None
 
     except KeyboardInterrupt:
         print("\n🛑 إيقاف يدوي؛ حفظ الحالة.")
@@ -1840,4 +1839,6 @@ def run_session_batch():
 
 
 if __name__ == "__main__":
+    import radar_extras
+    radar_extras.install(sys.modules[__name__])
     run_session_batch()
