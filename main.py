@@ -45,6 +45,7 @@ ENABLE_AI_ANALYSIS = (os.getenv("ENABLE_AI_ANALYSIS") or "true").lower() in {
 AI_MAX_ALERTS_PER_CYCLE = int(os.getenv("AI_MAX_ALERTS_PER_CYCLE", "5"))
 AI_MIN_JUMP_PCT = float(os.getenv("AI_MIN_JUMP_PCT", "3.0"))
 ALERT_COOLDOWN_SECONDS = int(os.getenv("RADAR_ALERT_COOLDOWN_SECONDS", "900"))
+RECENT_SPLIT_LOOKBACK_DAYS = int(os.getenv("RECENT_SPLIT_LOOKBACK_DAYS", "90"))
 
 PLAN_ATR_MULT = float(os.getenv("PLAN_ATR_MULT", "1.5"))
 PLAN_SWING_LEN = int(os.getenv("PLAN_SWING_LEN", "5"))
@@ -53,7 +54,6 @@ LATE_ENTRY_PCT = float(os.getenv("LATE_ENTRY_PCT", "8.0"))
 STATE_FILE = os.getenv("RADAR_STATE_FILE", "radar_state.json")
 RADAR_SESSION_ENV = (os.getenv("RADAR_SESSION") or "").strip().upper()
 INTERVAL_SECONDS = int(os.getenv("RADAR_INTERVAL_SECONDS", "180"))
-# اجعل القيمة 0 للتشغيل المستمر 24/7 على سيرفر دائم، أو حدد الثواني في GitHub Actions
 MAX_RUN_SECONDS = int(os.getenv("RADAR_MAX_RUN_SECONDS", "0"))
 CYCLE_SAFETY_BUFFER = int(os.getenv("RADAR_CYCLE_BUFFER", "20"))
 
@@ -129,8 +129,7 @@ _news_cache = {}
 _sec_cache = {}
 _tech_cache = {}
 _ai_cache = {}
-_finra_file_cache = {}
-_finra_ticker_cache = {}
+_split_cache = {}
 
 
 # ---------------------------------------------------------------------------
@@ -184,8 +183,8 @@ def save_state(state):
 # ---------------------------------------------------------------------------
 
 def translate_to_arabic(text):
-    if not text or text == "لايوجد":
-        return "لايوجد"
+    if not text or text in {"لايوجد", "لا يوجد خبر جديد اليوم"}:
+        return text or "لا يوجد خبر جديد اليوم"
     if not HAS_TRANSLATOR:
         return text
     try:
@@ -250,11 +249,118 @@ def get_rel_vol_status(value):
     return "ضعيف"
 
 
+def compute_momentum_badge(change_val, rel_vol_val, price, tech):
+    score = 45
+    if change_val is not None:
+        if change_val >= 25:
+            score += 25
+        elif change_val >= 15:
+            score += 20
+        elif change_val >= 8:
+            score += 14
+        elif change_val >= 3:
+            score += 8
+        elif change_val < 0:
+            score -= 12
+
+    if rel_vol_val is not None:
+        if rel_vol_val >= 10:
+            score += 20
+        elif rel_vol_val >= 3:
+            score += 14
+        elif rel_vol_val >= 1.5:
+            score += 8
+
+    vwap = tech.get("vwap") if tech else None
+    if vwap and price > vwap:
+        score += 7
+
+    session_high = tech.get("session_high") if tech else None
+    if session_high and session_high > 0 and price >= session_high * 0.97:
+        score += 5
+
+    score = max(10, min(99, score))
+    if score >= 80:
+        label = "زخم قوي"
+    elif score >= 65:
+        label = "زخم جيد"
+    elif score >= 50:
+        label = "زخم متوسط"
+    else:
+        label = "زخم هادئ"
+    return f"🔥 {label} ({score})"
+
+
+def get_shariah_status(stock):
+    sector = str(stock.get("sector", "")).lower()
+    industry = str(stock.get("industry", "")).lower()
+    text = f"{sector} {industry}"
+    non_compliant = [
+        "bank", "insurance", "mortgage", "reit", "credit", "capital markets",
+        "asset management", "financial", "gambling", "casino", "resort",
+        "tobacco", "beverage", "brewers", "distillers", "wineries",
+        "entertainment", "broadcasting"
+    ]
+    if any(word in text for word in non_compliant):
+        return "☪️ غير متوافق / مشبوه (فحص ذاتي) ⚠️"
+    return "☪️ متوافق (فحص ذاتي) ✅"
+
+
+def format_saudi_time():
+    now_sa = datetime.now(pytz.timezone("Asia/Riyadh"))
+    hour_12 = now_sa.strftime("%I:%M").lstrip("0") or "12:00"
+    meridiem = "ص" if now_sa.hour < 12 else "م"
+    return f"{hour_12} {meridiem}"
+
+
 def is_excluded_sector(stock):
     sector = str(stock.get("sector", "")).lower()
     industry = str(stock.get("industry", "")).lower()
     excluded = ["bank", "insurance", "restaurant", "beverage"]
     return any(word in sector or word in industry for word in excluded)
+
+
+# ---------------------------------------------------------------------------
+# Recent Reverse Split check (Yahoo Finance)
+# ---------------------------------------------------------------------------
+
+def fetch_recent_reverse_split(ticker, lookback_days=RECENT_SPLIT_LOOKBACK_DAYS):
+    ticker = str(ticker or "").upper().strip()
+    if not ticker or not HAS_YFINANCE:
+        return None
+    now = time.time()
+    cached = _split_cache.get(ticker)
+    if cached and now - cached[0] < 6 * 3600:
+        return cached[1]
+
+    result = None
+    try:
+        splits = yf.Ticker(ticker).splits
+        if splits is not None and not splits.empty:
+            today_ny = datetime.now(pytz.timezone("America/New_York")).date()
+            for idx, ratio in reversed(list(splits.items())):
+                ratio_val = float(ratio)
+                if 0 < ratio_val < 1.0:
+                    split_date = idx.date() if hasattr(idx, "date") else idx
+                    days_ago = (today_ny - split_date).days
+                    if 0 <= days_ago <= lookback_days:
+                        merged = round(1.0 / ratio_val)
+                        ratio_text = (
+                            f"دمج {merged} سهم في 1"
+                            if abs((1.0 / ratio_val) - merged) < 0.05
+                            else f"دمج {1.0 / ratio_val:.2f} سهم في 1"
+                        )
+                        result = {
+                            "ratio_text": ratio_text,
+                            "date_str": split_date.strftime("%d/%m/%Y"),
+                            "days_ago": days_ago,
+                        }
+                    break
+    except Exception as exc:
+        print(f"⚠️ فحص التقسيم العكسي {ticker}: {exc}")
+
+    _split_cache[ticker] = (now, result)
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -301,30 +407,52 @@ class FinvizRowsParser(HTMLParser):
 class FinvizNewsParser(HTMLParser):
     def __init__(self):
         super().__init__()
-        self.headlines = []
+        self.items = []
         self.in_news_table = False
+        self.in_tr = False
+        self.in_td = False
+        self.td_index = 0
         self.in_a = False
+        self.current_date = []
         self.current_headline = []
+        self.last_date_str = ""
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         if tag == "table" and attrs.get("id") == "news-table":
             self.in_news_table = True
-        elif self.in_news_table and tag == "a":
-            self.in_a = True
+        elif self.in_news_table and tag == "tr":
+            self.in_tr = True
+            self.td_index = 0
+            self.current_date = []
             self.current_headline = []
+        elif self.in_tr and tag == "td":
+            self.in_td = True
+            self.td_index += 1
+        elif self.in_tr and self.td_index == 2 and tag == "a":
+            self.in_a = True
 
     def handle_endtag(self, tag):
         if tag == "table" and self.in_news_table:
             self.in_news_table = False
+        elif tag == "tr" and self.in_tr:
+            self.in_tr = False
+            raw_dt = "".join(self.current_date).strip()
+            parts = raw_dt.split()
+            if len(parts) >= 2:
+                self.last_date_str = parts[0]
+            headline = "".join(self.current_headline).strip()
+            if headline:
+                self.items.append((self.last_date_str, headline))
+        elif tag == "td" and self.in_td:
+            self.in_td = False
         elif tag == "a" and self.in_a:
             self.in_a = False
-            headline = "".join(self.current_headline).strip()
-            if headline and headline not in self.headlines:
-                self.headlines.append(headline)
 
     def handle_data(self, data):
-        if self.in_a:
+        if self.in_td and self.td_index == 1:
+            self.current_date.append(data)
+        elif self.in_a:
             self.current_headline.append(data)
 
 
@@ -364,7 +492,7 @@ def fetch_stock_news(ticker):
     if cached and now - cached[0] < 900:
         return cached[1]
 
-    result = "لايوجد"
+    result = "لا يوجد خبر جديد اليوم"
     try:
         response = finviz_session.get(
             f"https://finviz.com/quote.ashx?t={quote(ticker)}", timeout=15
@@ -372,8 +500,14 @@ def fetch_stock_news(ticker):
         if response.status_code == 200:
             parser = FinvizNewsParser()
             parser.feed(response.text)
-            if parser.headlines:
-                headline = parser.headlines[0]
+            ny_now = datetime.now(pytz.timezone("America/New_York"))
+            today_finviz = ny_now.strftime("%b-%d-%y")
+            today_headlines = [
+                h for d, h in parser.items
+                if d.lower() in {"today", today_finviz.lower()}
+            ]
+            if today_headlines:
+                headline = today_headlines[0]
                 if len(headline) > 180:
                     headline = headline[:177] + "..."
                 result = translate_to_arabic(headline)
@@ -949,89 +1083,8 @@ def fetch_sec_filings(ticker, cik=None, lookback_days=120):
         return empty
 
 
-# ---------------------------------------------------------------------------
-# FINRA daily Reg SHO short-sale volume — daily files cached by date
-# ---------------------------------------------------------------------------
-
-def fetch_finra_daily_short_volume(ticker, max_lookback_days=7):
-    ticker = str(ticker or "").upper().strip()
-    if not ticker:
-        return None
-    cached = _finra_ticker_cache.get(ticker)
-    if cached and time.time() - cached[0] < 6 * 3600:
-        return cached[1]
-
-    ny_tz = pytz.timezone("America/New_York")
-    today = datetime.now(ny_tz).date()
-
-    for offset in range(max_lookback_days + 1):
-        day = today - timedelta(days=offset)
-        date_code = day.strftime("%Y%m%d")
-        cached_file = _finra_file_cache.get(date_code)
-        if cached_file and time.time() - cached_file[0] < 12 * 3600:
-            lines = cached_file[1]
-        else:
-            url = f"https://cdn.finra.org/equity/regsho/daily/CNMSshvol{date_code}.txt"
-            try:
-                response = requests.get(url, headers=SEC_HEADERS, timeout=15)
-                if response.status_code in (403, 404):
-                    continue
-                response.raise_for_status()
-                lines = response.text.splitlines()
-                _finra_file_cache[date_code] = (time.time(), lines)
-            except Exception as exc:
-                print(f"⚠️ FINRA {date_code}: {exc}")
-                continue
-
-        for line in lines[1:]:
-            parts = line.strip().split("|")
-            if len(parts) < 5 or parts[1].strip().upper() != ticker:
-                continue
-            try:
-                short_volume = int(float(parts[2]))
-                exempt_volume = int(float(parts[3]))
-                total_volume = int(float(parts[4]))
-            except (ValueError, TypeError):
-                continue
-            ratio = (
-                short_volume / total_volume * 100.0
-                if total_volume > 0 else None
-            )
-            result = {
-                "date": day.isoformat(),
-                "short_volume": short_volume,
-                "short_exempt_volume": exempt_volume,
-                "total_volume": total_volume,
-                "short_volume_ratio": round(ratio, 1) if ratio is not None else None,
-                "url": (
-                    f"https://cdn.finra.org/equity/regsho/daily/"
-                    f"CNMSshvol{date_code}.txt"
-                ),
-            }
-            _finra_ticker_cache[ticker] = (time.time(), result)
-            return result
-
-    _finra_ticker_cache[ticker] = (time.time(), None)
-    return None
-
-
 def build_free_intelligence_section(ticker, cik):
     lines = []
-    finra = fetch_finra_daily_short_volume(ticker)
-    if finra:
-        ratio = finra["short_volume_ratio"]
-        ratio_text = f"{ratio:.1f}%" if ratio is not None else "غير متاح"
-        lines.extend([
-            "\n📉 <b>FINRA – حجم البيع القصير اليومي:</b>",
-            f"الحجم القصير: <code>{finra['short_volume']:,}</code> · "
-            f"إجمالي الحجم: <code>{finra['total_volume']:,}</code>",
-            f"النسبة الحسابية: <code>{ratio_text}</code> · "
-            f"التاريخ: <code>{finra['date']}</code>",
-            f'<a href="{finra["url"]}">ملف FINRA الأصلي</a>',
-        ])
-    else:
-        lines.append("\n📉 <b>FINRA:</b> لا تتوفر قراءة مطابقة في الملفات العامة المفحوصة.")
-
     sec = fetch_sec_filings(ticker, cik=cik)
     flags = sec.get("dilution_flags") or []
     if flags:
@@ -1050,21 +1103,6 @@ def build_free_intelligence_section(ticker, cik):
             "\n🏛️ <b>SEC – التخفيف:</b> لم يُعثر على نموذج تسجيل/طرح ضمن "
             "الإفصاحات الحديثة المفحوصة؛ وهذا لا ينفي وجود ترتيبات تمويل أخرى."
         )
-
-    filings = sec.get("filings") or []
-    if filings:
-        lines.append("\n📄 <b>أحدث إفصاحات SEC:</b>")
-        for row in filings[:3]:
-            title = f'{row["form"]} · {row["date"]} · {row["label"]}'
-            if row.get("url"):
-                lines.append(f'<a href="{row["url"]}">{html.escape(title)}</a>')
-            else:
-                lines.append(html.escape(title))
-
-    lines.append(
-        "\n⚠️ <i>FINRA daily short-sale volume ليس Short Interest، "
-        "ولا يوضح وحده عدد الأسهم المكشوفة القائمة أو تكلفة الاقتراض أو الأسهم المتاحة للاقتراض.</i>"
-    )
     return lines
 
 
@@ -1251,7 +1289,9 @@ def send_stock_cards(
         alert_no = int(previous.get("alert_no", 0)) + 1 if previous else 1
         news = fetch_stock_news(ticker)
         cik = get_sec_cik_only(ticker)
+        recent_split = fetch_recent_reverse_split(ticker)
         rel_vol = get_stock_field(stock, "revol", "rel_volume", "relvolume")
+        rel_vol_val = to_float(rel_vol)
         float_value = get_stock_field(stock, "float")
 
         plan = enrich_plan_with_technical(plan, tech, price)
@@ -1269,11 +1309,19 @@ def send_stock_cards(
         stop = float(plan["stop_price"])
         t1, t2, t3 = float(plan["t1"]), float(plan["t2"]), float(plan["t3"])
 
+        momentum_badge = compute_momentum_badge(change_val, rel_vol_val, price, tech)
+        avg_vol = tech.get("avg_volume_20d")
+        vol_mult_text = ""
+        if avg_vol and avg_vol > 0 and volume:
+            vol_mult_text = f" (<code>{volume / avg_vol:.1f}×</code> المعتاد)"
+
+        stop_dist_pct = ((price - stop) / price * 100.0) if price > 0 else 0.0
+        supports = tech.get("supports") or []
+        nearest_support = supports[0] if supports else tech.get("session_low")
+        session_high = tech.get("session_high")
+
         tv_url = f"https://www.tradingview.com/chart/?symbol={quote(ticker)}"
-        sec_url = (
-            "https://www.sec.gov/edgar/search/#/q="
-            + quote(ticker)
-        )
+        sec_url = "https://www.sec.gov/edgar/search/#/q=" + quote(ticker)
 
         lines = [
             f"⚡ <b>{html.escape(plan['badge'])}</b> · "
@@ -1281,13 +1329,8 @@ def send_stock_cards(
             f"📡 الإشارة: <b>{html.escape(signal_label)}</b>",
             html.escape(plan["status_line"]),
             f"💵 السعر المرصود: <code>${price:.2f}</code> · "
-            f"📈 <code>{html.escape(change_raw)}</code>",
-            f"📍 المستوى المرجعي: <code>${entry:.2f}</code>{fmt_pct_from(entry, price)}",
-            f"🛑 الوقف الحسابي: <code>${stop:.2f}</code>{fmt_pct_from(price, stop)}",
-            f"🎯 الهدف 1: <code>${t1:.2f}</code>{fmt_target_pct(price, t1)}",
-            f"🎯 الهدف 2: <code>${t2:.2f}</code>{fmt_target_pct(price, t2)}",
-            f"🚀 الهدف 3: <code>${t3:.2f}</code>{fmt_target_pct(price, t3)}",
-            f"📊 الحجم: <code>{html.escape(volume_raw or '-')}</code> · "
+            f"📈 <code>{html.escape(change_raw)}</code> · <b>{momentum_badge}</b>",
+            f"📊 الحجم: <code>{html.escape(volume_raw or '-')}</code>{vol_mult_text} · "
             f"🏭 <code>{html.escape(str(stock.get('sector', '-')))}</code>",
             f"🏷️ الصناعة: <code>{html.escape(str(stock.get('industry', '-')))}</code>",
         ]
@@ -1299,7 +1342,39 @@ def send_stock_cards(
                 + (f" ({status})" if status else "")
             )
         if float_value:
-            lines.append(f"🌊 الأسهم الحرة (حسب Finviz): <code>{html.escape(float_value)}</code>")
+            lines.append(f"🌊 الفلوت (الأسهم الحرة): <code>{html.escape(float_value)}</code>")
+
+        if recent_split:
+            lines.extend([
+                "\n🔴 <b>تحذير: تقسيم عكسي حديث</b>",
+                f"📊 {html.escape(recent_split['ratio_text'])}",
+                f"📅 تاريخ التقسيم: <code>{recent_split['date_str']}</code>",
+                f"⏳ عدد الأيام منذ التقسيم: <code>{recent_split['days_ago']}</code>\n",
+            ])
+
+        lines.extend([
+            f"📍 المستوى المرجعي: <code>${entry:.2f}</code>{fmt_pct_from(entry, price)}",
+            f"🛑 الوقف الحسابي: <code>${stop:.2f}</code>{fmt_pct_from(price, stop)}",
+        ])
+
+        if stop_dist_pct >= 6.0:
+            lines.append(
+                "⚠️ <b>سهم سريع الحركة · الوقف واسع · خفّف الكمية حسب مسافة الوقف</b>"
+            )
+
+        lines.extend([
+            f"🎯 الهدف 1: <code>${t1:.2f}</code>{fmt_target_pct(price, t1)}",
+            f"🎯 الهدف 2: <code>${t2:.2f}</code>{fmt_target_pct(price, t2)}",
+            f"🚀 الهدف 3: <code>${t3:.2f}</code>{fmt_target_pct(price, t3)}",
+        ])
+
+        level_parts = []
+        if nearest_support:
+            level_parts.append(f"🛡️ الدعم: <code>${nearest_support:.2f}</code>")
+        if session_high:
+            level_parts.append(f"قمة اليوم: <code>${session_high:.2f}</code>")
+        if level_parts:
+            lines.append(" · ".join(level_parts))
 
         if tech.get("vwap") is not None:
             lines.append(
@@ -1309,14 +1384,16 @@ def send_stock_cards(
         else:
             lines.append("📐 VWAP الجلسة: غير متاح من بيانات الشموع الحالية")
 
-        lines.append(f"📰 أحدث عنوان متاح: {html.escape(news)}")
+        lines.append(f"📰 خبر اليوم: {html.escape(news)}")
+        lines.append(get_shariah_status(stock))
         lines.extend(build_free_intelligence_section(ticker, cik))
 
         if ai_section:
             lines.append(ai_section)
 
         lines.append(
-            f'\n📈 <a href="{tv_url}">TradingView</a> · '
+            f'\n🕓 {format_saudi_time()} · '
+            f'📈 <a href="{tv_url}">TradingView</a> · '
             f'🏛️ <a href="{sec_url}">SEC EDGAR</a>'
         )
         message = "\n".join(lines)
@@ -1745,7 +1822,6 @@ def run_session_batch():
             session_key, session_title = get_market_session_and_name()
 
             if session_key:
-                # إعادة تهيئة حالة اليوم تلقائياً إذا عبر منتصف الليل أثناء التشغيل المستمر
                 today_ny = datetime.now(NY).strftime("%Y-%m-%d")
                 if state.get("date") != today_ny:
                     tg_offset = state.get("tg_offset", 0)
@@ -1824,7 +1900,6 @@ def run_session_batch():
                         break
                     sleep_chunk = min(wait + 0.2 if wait else 60, remaining - 1)
                 else:
-                    # في وضع التشغيل المستمر ننتظر على دفعات (مثلاً 60 ثانية) مع استمرار الرد على أوامر تيليجرام
                     sleep_chunk = min(wait + 0.2 if wait else 60, 60)
 
                 print(f"😴 السوق مغلق (الرد على التقارير نشط)؛ فحص الجلسة بعد {int(sleep_chunk)} ثانية.")
