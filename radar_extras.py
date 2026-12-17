@@ -307,6 +307,15 @@ def send_report(ticker):
             f"<code>${daily['Low'].min():.2f}</code>",
         ]
 
+        recent_split = bot.fetch_recent_reverse_split(ticker) if hasattr(bot, "fetch_recent_reverse_split") else None
+        if recent_split:
+            head.extend([
+                "\n🔴 <b>تحذير: تقسيم عكسي حديث</b>",
+                f"📊 {html.escape(recent_split['ratio_text'])}",
+                f"📅 تاريخ التقسيم: <code>{recent_split['date_str']}</code>",
+                f"⏳ عدد الأيام منذ التقسيم: <code>{recent_split['days_ago']}</code>",
+            ])
+
         try:
             news = _news(tk, daily)
         except Exception:
@@ -409,7 +418,7 @@ class _Time:
 def install(main_module):
     global bot
     bot = main_module
-    load, save, technical = bot.load_state, bot.save_state, bot.fetch_technical_context
+    load, save = bot.load_state, bot.save_state
     backup = bot.STATE_FILE + ".bak"
 
     def read_json(path):
@@ -436,15 +445,10 @@ def install(main_module):
         if read_json(bot.STATE_FILE) is not None:
             shutil.copy(bot.STATE_FILE, backup)
 
-    def fetch_technical_context(*args, **kwargs):
-        tick()
-        return technical(*args, **kwargs)
-
     def stop(*_):
         raise KeyboardInterrupt
 
     bot.load_state, bot.save_state = load_state, save_state
-    bot.fetch_technical_context = fetch_technical_context
     bot.requests = net
     bot.time = _Time()
     signal.signal(signal.SIGTERM, stop)
