@@ -29,6 +29,7 @@ _last_tick = 0.0
 _busy = False
 _backoff_until = 0.0
 _prices, _armed, _ticks = {}, {}, {}
+_tr_cache = {}
 
 
 def _make_session(retry):
@@ -44,6 +45,60 @@ net = _make_session(Retry(total=3, connect=3, read=0, status=0, backoff_factor=0
 yahoo = _make_session(Retry(total=1, backoff_factor=0.3, status=0,
                             raise_on_status=False, respect_retry_after_header=False))
 yahoo.headers.update({"User-Agent": "Mozilla/5.0"})
+
+
+# ---------------------------------------------------------------------------
+# مترجم عربي مدمج (يعمل حتى بدون تثبيت deep-translator)
+# ---------------------------------------------------------------------------
+
+def _has_arabic(text):
+    return bool(re.search(r"[\u0600-\u06FF]", str(text or "")))
+
+
+def _translate_ar(text):
+    """ترجمة مضمونة إلى العربية باستخدام deep-translator أو Google API العام."""
+    text = str(text or "").strip()
+    if not text or text in {"لايوجد", "لا يوجد خبر جديد اليوم"} or _has_arabic(text):
+        return text or "لا يوجد خبر جديد اليوم"
+
+    if text in _tr_cache:
+        return _tr_cache[text]
+
+    # 1. المحاولة عبر دالة main.py إذا كانت deep-translator مثبتة
+    if getattr(bot, "HAS_TRANSLATOR", False):
+        try:
+            res = bot.translate_to_arabic(text)
+            if res and _has_arabic(res):
+                _tr_cache[text] = res
+                return res
+        except Exception:
+            pass
+
+    # 2. المترجم الاحتياطي المباشر عبر requests (لا يحتاج أي مكتبة إضافية)
+    try:
+        r = net.get(
+            "https://translate.googleapis.com/translate_a/single",
+            params={
+                "client": "gtx",
+                "sl": "auto",
+                "tl": "ar",
+                "dt": "t",
+                "q": text,
+            },
+            timeout=10,
+        )
+        if r.status_code == 200:
+            data = r.json()
+            translated = "".join(
+                seg[0] for seg in (data[0] or []) if seg and seg[0]
+            ).strip()
+            if translated:
+                _tr_cache[text] = translated
+                return translated
+    except Exception as exc:
+        print(f"⚠️ تعذر الترجمة المباشرة: {type(exc).__name__}")
+
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -171,7 +226,6 @@ def _build_trade_plan(daily, minute, price, demand, supply, atr):
     """حساب مستويات الدخول، 4 أهداف + امتداد، و3 مستويات وقف خسارة."""
     atr = atr if (atr and atr > 0) else price * 0.04
 
-    # الدعم الأول والدعم القوي
     if len(demand) >= 2:
         sup_1 = round((demand[0][0] + demand[0][1]) / 2, 2)
         sup_strong = round((demand[1][0] + demand[1][1]) / 2, 2)
@@ -182,7 +236,6 @@ def _build_trade_plan(daily, minute, price, demand, supply, atr):
         sup_1 = round(max(price - atr * 0.8, daily["Low"].tail(10).min()), 2)
         sup_strong = round(max(price - atr * 1.8, daily["Low"].tail(30).min()), 2)
 
-    # مستوى الاختراق
     recent_high = float(daily["High"].tail(10).max())
     if len(minute) > 0:
         recent_high = max(recent_high, float(minute["High"].max()))
@@ -191,7 +244,6 @@ def _build_trade_plan(daily, minute, price, demand, supply, atr):
     else:
         breakout = round(max(recent_high, price * 1.015), 2)
 
-    # الأهداف الأربعة + هدف الامتداد الأقصى (وقد يصل إلى)
     base = max(price, breakout)
     t1 = round(base + atr * 1.0, 2)
     t2 = round(base + atr * 2.0, 2)
@@ -199,12 +251,10 @@ def _build_trade_plan(daily, minute, price, demand, supply, atr):
     t4 = round(base + atr * 4.5, 2)
     t_ext = round(base + atr * 6.0, 2)
 
-    # 3 مستويات وقف خسارة (أولي / ثاني / دموي)
     stop_1 = round(max(sup_1 * 0.99, price - atr * 1.0), 2)
     stop_2 = round(max(sup_strong * 0.985, price - atr * 1.8), 2)
     stop_3 = round(max(sup_strong * 0.94, price - atr * 2.7), 2)
 
-    # ترتيب الوقف تنازلياً والتأكد من وجوده أسفل السعر الحالي
     if stop_1 >= price:
         stop_1 = round(price * 0.96, 2)
     if stop_2 >= stop_1:
@@ -263,8 +313,8 @@ def _get_insider_and_sec_details(ticker):
     cik = bot.get_sec_cik_only(ticker)
     if not cik:
         return {
-            "insiders": ["غير متاح (لا يوجد رقم CIK مسجل في SEC)"],
-            "filings": ["لا توجد إفصاحات متاحة"],
+            "insiders": ["• غير متاح (لا يوجد رقم CIK مسجل في SEC)"],
+            "filings": ["• لا توجد إفصاحات متاحة"],
             "dilution": "غير متاح",
         }
     sec = bot.fetch_sec_filings(ticker, cik=cik, lookback_days=180)
@@ -329,15 +379,15 @@ def _news_arabic(tk, daily, ticker):
                 base = float(daily["Close"].iloc[after[0] - 1])
                 reaction = f" · الأثر {_pct(float(daily['Close'].iloc[-1]), base)}"
 
-        ar_title = bot.translate_to_arabic(title[:200])
+        ar_title = _translate_ar(title[:220])
         date_text = when.strftime("%Y-%m-%d") if when else "حديث"
         out.append(f"• {html.escape(ar_title)} ({date_text}{reaction})")
 
-    # إضافة أحدث عنوان من Finviz مترجماً إذا كان مختلفاً
     try:
         fv_news = bot.fetch_stock_news(ticker)
         if fv_news and fv_news != "لا يوجد خبر جديد اليوم":
-            out.insert(0, f"• {html.escape(fv_news)} (خبر اليوم)")
+            fv_ar = _translate_ar(fv_news)
+            out.insert(0, f"• {html.escape(fv_ar)} (خبر اليوم)")
     except Exception:
         pass
 
@@ -395,7 +445,6 @@ def _ai_reading_with_search(ticker, facts):
     )
     headers = {"x-goog-api-key": bot.GEMINI_API_KEY}
 
-    # المحاولة الأولى مع أداة البحث الفعلي في جوجل (Google Search Grounding)
     for use_search in (True, False):
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
@@ -454,7 +503,6 @@ def send_report(ticker):
         except Exception:
             info = {}
 
-        # معلومات الشركة الأساسية
         company_name = info.get("shortName") or info.get("longName") or ticker
         country = info.get("country") or "غير متاح"
         exchange = info.get("exchange") or info.get("fullExchangeName") or "غير متاح"
@@ -466,7 +514,7 @@ def send_report(ticker):
         summary_en = (info.get("longBusinessSummary") or "").strip()
         if summary_en:
             short_en = summary_en[:320].rsplit(" ", 1)[0] + ("..." if len(summary_en) > 320 else "")
-            summary_ar = bot.translate_to_arabic(short_en)
+            summary_ar = _translate_ar(short_en)
         else:
             summary_ar = "لا يتوفر وصف مفصل لنشاط الشركة."
 
@@ -484,7 +532,6 @@ def send_report(ticker):
             if hasattr(bot, "fetch_recent_reverse_split") else None
         )
 
-        # بناء أقسام التقرير
         sections = [
             f"📊 <b>تقرير السهم الشامل · {html.escape(ticker)}</b> ({html.escape(company_name)})",
             f"💵 السعر اللحظي/الممتد: <code>{_fmt_p(price)}</code> · الحركة: <code>{_pct(price, prev)}</code>",
@@ -505,7 +552,6 @@ def send_report(ticker):
                 perf.append(f"{label} {_pct(price, float(close.iloc[-1 - bars]))}")
         sections.append("⏱️ الأداء: " + " · ".join(perf))
 
-        # 1. خطة الدخول والأهداف والوقف
         sections.extend([
             "\n📋 <b>خطة الدخول والأهداف (حسابية):</b>",
             f"🛡️ الدخول من الدعم: <code>{_fmt_p(plan['sup_1'])}</code> · "
@@ -521,7 +567,6 @@ def send_report(ticker):
             f"دموي <code>{_fmt_p(plan['stop_3'])}</code>",
         ])
 
-        # 2. مناطق العرض والطلب وسلوك السعر (الفجوات)
         fmt_z = lambda z: " | ".join(f"{_fmt_p(a)}-{_fmt_p(b)}" for a, b in z) or "لا توجد"
         sections.extend([
             "\n🧭 <b>مناطق السيولة وسلوك السعر:</b>",
@@ -533,7 +578,6 @@ def send_report(ticker):
         ])
         sections.extend(f"• {html.escape(g)}" for g in gaps)
 
-        # تحذير التقسيم العكسي إن وجد
         if recent_split:
             sections.extend([
                 "\n🔴 <b>تحذير: تقسيم عكسي حديث</b>",
@@ -542,7 +586,6 @@ def send_report(ticker):
                 f"منذ <code>{recent_split['days_ago']}</code> يوم",
             ])
 
-        # 3. هوية الشركة والبيتا والبورصات
         sections.extend([
             "\n🏢 <b>بطاقة الشركة:</b>",
             f"📝 النشاط: {html.escape(summary_ar)}",
@@ -554,7 +597,6 @@ def send_report(ticker):
             f"🌊 الفلوت: <code>{float_str}</code>",
         ])
 
-        # 4. SEC والتخفيف وصفقات المطلعين
         sections.extend([
             "\n🏛️ <b>SEC – التخفيف والإصدارات وصفقات المطلعين:</b>",
             html.escape(sec_details["dilution"]),
@@ -564,11 +606,9 @@ def send_report(ticker):
         sections.append("📄 <b>أحدث نماذج الإفصاح (SEC Filings):</b>")
         sections.extend(sec_details["filings"])
 
-        # 5. آخر الأخبار مترجمة للعربية دائماً
         sections.append("\n📰 <b>آخر الأخبار (مترجمة للعربية):</b>")
         sections.extend(news_lines or ["• لا توجد أخبار حديثة متاحة"])
 
-        # 6. قراءة Gemini مع Google Search للمحفزات والبورصات الأخرى
         facts = re.sub(r"<[^>]+>", "", "\n".join(sections))
         reading = _ai_reading_with_search(ticker, facts)
         sections.extend([
@@ -690,6 +730,7 @@ def install(main_module):
         raise KeyboardInterrupt
 
     bot.load_state, bot.save_state = load_state, save_state
+    bot.translate_to_arabic = _translate_ar
     bot.requests = net
     bot.time = _Time()
     signal.signal(signal.SIGTERM, stop)
