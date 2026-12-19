@@ -3,9 +3,10 @@
 رادار الأسهم الأمريكي المتكامل (ملف واحد - main.py):
 1) رادار التداول الحركي (Finviz Top Gainers / New High / Most Active / Unusual Volume)
 2) بطاقات التنبيه الفورية + ملخص الجلسة + تقرير الإحصائيات المصور عند الإغلاق
-3) عند إرسال رمز سهم في تلغرام (24/7) → تقرير شامل كامل + 3 شارتات مستقلة (يومي، ساعتين، أسبوعي)
-   - اليومي والأسبوعي: مناطق العرض والطلب مكتملة + خط VWAP + خط Anchored VWAP
-   - الساعتين (2H): مناطق العرض والطلب ووقف الخسارة
+3) عند إرسال رمز سهم في تلغرام (24/7) → تقرير شامل كامل + 3 شارتات مستقلة:
+   - الساعتين (2H): مناطق العرض والطلب + VWAP اليومي (Daily-Reset) + Anchored VWAP
+   - اليومي (Daily): مناطق العرض والطلب مكتملة + Anchored VWAP من قاع الموجة + مستوى VWAP اليومي
+   - الأسبوعي (Weekly): مناطق العرض والطلب مكتملة بدون تشويش VWAP
 """
 import html
 import io
@@ -1324,7 +1325,7 @@ def _send_long(lines):
 
 
 # ---------------------------------------------------------------------------
-# التقرير الشامل + الشارتات الثلاثة (يومي، ساعتين، أسبوعي)
+# التقرير الشامل + الشارتات الثلاثة (الساعتين، اليومي، الأسبوعي)
 # ---------------------------------------------------------------------------
 
 def _pct_report(now, then):
@@ -1572,7 +1573,14 @@ def _build_two_hour_df(hourly):
 
 def _chart(ticker: str, df, title: str, date_fmt: str = "%d %b",
            bars_limit: int = 126, plan: Optional[dict] = None,
-           full_supply: bool = False) -> Optional[bytes]:
+           full_supply: bool = False, vwap_mode: str = "none",
+           session_vwap: Optional[float] = None) -> Optional[bytes]:
+    """
+    vwap_mode:
+      - "intraday": VWAP اليومي المتجدد مع كل جلسة (Daily-Reset) + Anchored VWAP من قاع الموجة (مناسب لشارت الساعتين 2H)
+      - "daily": Anchored VWAP من قاع الموجة الصاعدة + خط مستوى VWAP الجلسة اليومي الحالي (مناسب للشارت اليومي)
+      - "none": بدون VWAP (مناسب للشارت الأسبوعي)
+    """
     if not HAS_MATPLOTLIB or df is None or len(df) == 0:
         return None
 
@@ -1603,25 +1611,50 @@ def _chart(ticker: str, df, title: str, date_fmt: str = "%d %b",
         ax.vlines(x, min(r["Open"], r["Close"]), max(r["Open"], r["Close"]),
                   color=color, linewidth=4)
 
-    if full_supply and pd is not None and "Volume" in data.columns:
+    if pd is not None and "Volume" in data.columns and vwap_mode in ("intraday", "daily"):
         vol = data["Volume"].fillna(0).astype(float)
         if vol.sum() > 0:
             tp = (data["High"] + data["Low"] + data["Close"]) / 3.0
             x_vals = list(range(len(data)))
 
-            # 1) VWAP
-            cum_vol = vol.cumsum().replace(0, float("nan"))
-            vwap = (tp * vol).cumsum() / cum_vol
-            ax.plot(x_vals, vwap.values, color="#0284c7", linewidth=1.6, label="VWAP")
-            last_vwap = float(vwap.dropna().iloc[-1])
-            vwap_txt = f"${last_vwap:.4f}" if last_vwap < 1 else f"${last_vwap:.2f}"
-            ax.text(
-                len(data) - 0.5, last_vwap, f" {vwap_txt} (VWAP)",
-                color="#0284c7", fontsize=7.5, fontweight="bold",
-                va="center", ha="left"
-            )
+            # 1) في شارت الساعتين (2H): رسم الـ VWAP اليومي المتجدد مع كل جلسة (مثل TradingView)
+            if vwap_mode == "intraday":
+                try:
+                    ny_dates = data.index.tz_convert("America/New_York").date
+                except Exception:
+                    ny_dates = data.index.date
+                pv = tp * vol
+                daily_pv = pv.groupby(ny_dates).cumsum()
+                daily_vol = vol.groupby(ny_dates).cumsum().replace(0, float("nan"))
+                daily_reset_vwap = daily_pv / daily_vol
+                ax.plot(
+                    x_vals, daily_reset_vwap.values, color="#0284c7",
+                    linewidth=1.6, label="Daily VWAP"
+                )
+                valid_vwap = daily_reset_vwap.dropna()
+                if len(valid_vwap):
+                    last_vwap = float(valid_vwap.iloc[-1])
+                    vwap_txt = f"${last_vwap:.4f}" if last_vwap < 1 else f"${last_vwap:.2f}"
+                    ax.text(
+                        len(data) - 0.5, last_vwap, f" {vwap_txt} (VWAP)",
+                        color="#0284c7", fontsize=7.5, fontweight="bold",
+                        va="center", ha="left"
+                    )
 
-            # 2) Anchored VWAP من أدنى قاع للموجة الصاعدة
+            # 2) في الشارت اليومي (Daily): خط مستوى VWAP الجلسة اليومي الحالي (إن توفر)
+            if vwap_mode == "daily" and session_vwap is not None and session_vwap > 0:
+                ax.axhline(
+                    session_vwap, color="#0284c7", linestyle=":", linewidth=1.5,
+                    label="Daily VWAP"
+                )
+                vwap_txt = f"${session_vwap:.4f}" if session_vwap < 1 else f"${session_vwap:.2f}"
+                ax.text(
+                    len(data) - 0.5, session_vwap, f" {vwap_txt} (VWAP)",
+                    color="#0284c7", fontsize=7.5, fontweight="bold",
+                    va="center", ha="left"
+                )
+
+            # 3) Anchored VWAP من أدنى قاع واضح / بداية الموجة الصاعدة (لليومي والساعتين)
             anchor_pos = int(data["Low"].values.argmin())
             avwap_series = pd.Series(float("nan"), index=data.index)
             sub_vol = vol.iloc[anchor_pos:]
@@ -1633,13 +1666,15 @@ def _chart(ticker: str, df, title: str, date_fmt: str = "%d %b",
                 linestyle="-.", linewidth=1.7, label="Anchored VWAP"
             )
             ax.scatter([anchor_pos], [float(data["Low"].iloc[anchor_pos])], color="#9333ea", s=28, zorder=5)
-            last_avwap = float(avwap_sub.dropna().iloc[-1])
-            avwap_txt = f"${last_avwap:.4f}" if last_avwap < 1 else f"${last_avwap:.2f}"
-            ax.text(
-                len(data) - 0.5, last_avwap, f" {avwap_txt} (AVWAP)",
-                color="#9333ea", fontsize=7.5, fontweight="bold",
-                va="center", ha="left"
-            )
+            valid_avwap = avwap_sub.dropna()
+            if len(valid_avwap):
+                last_avwap = float(valid_avwap.iloc[-1])
+                avwap_txt = f"${last_avwap:.4f}" if last_avwap < 1 else f"${last_avwap:.2f}"
+                ax.text(
+                    len(data) - 0.5, last_avwap, f" {avwap_txt} (AVWAP)",
+                    color="#9333ea", fontsize=7.5, fontweight="bold",
+                    va="center", ha="left"
+                )
 
     for zones, color, label in ((demand, "#22c55e", "Demand"), (supply, "#ef4444", "Supply")):
         for i, (low, high) in enumerate(zones):
@@ -1827,6 +1862,8 @@ def send_report(ticker: str):
         weekly = tk.history(period="2y", interval="1wk", auto_adjust=False).dropna(subset=["Close"])
         two_hour = _build_two_hour_df(hourly)
 
+        session_vwap_val, _ = calculate_session_vwap(minute)
+
         close = daily["Close"]
         price = float(minute["Close"].dropna().iloc[-1]) if len(minute) else float(close.iloc[-1])
         today = datetime.now(pytz.timezone("America/New_York")).date()
@@ -1872,6 +1909,10 @@ def send_report(ticker: str):
             f"📈 حجم آخر جلسة ({daily.index[-1]:%Y-%m-%d}): <code>{int(daily['Volume'].iloc[-1]):,}</code>"
             f" · متوسط 20 يوماً: <code>{int(daily['Volume'].tail(20).mean()):,}</code>",
         ]
+
+        if session_vwap_val is not None:
+            vwap_dir = "أعلى من VWAP" if price > session_vwap_val else ("أقل من VWAP" if price < session_vwap_val else "عند VWAP")
+            sections.append(f"📐 VWAP الجلسة اليومي: <code>{_fmt_p_report(session_vwap_val)}</code> · {vwap_dir}")
 
         perf = []
         if len(minute):
@@ -1958,23 +1999,32 @@ def send_report(ticker: str):
 
         if HAS_MATPLOTLIB:
             charts_to_send = [
-                (daily, f"{ticker} - Daily (6M)", "%d %b", 126, plan, f"📈 {ticker} · الشارت اليومي ومناطق العرض والطلب و VWAP", True),
+                (
+                    daily, f"{ticker} - Daily (6M)", "%d %b", 126, plan,
+                    f"📈 {ticker} · الشارت اليومي ومناطق العرض والطلب و Anchored VWAP",
+                    True, "daily"
+                ),
             ]
             if two_hour is not None and len(two_hour) >= 10:
-                charts_to_send.append(
-                    (two_hour, f"{ticker} - 2H", "%d %b %H:%M", 100, None, f"⏱️ {ticker} · شارت الساعتين (2H) ومناطق العرض والطلب", False)
-                )
+                charts_to_send.append((
+                    two_hour, f"{ticker} - 2H", "%d %b %H:%M", 100, None,
+                    f"⏱️ {ticker} · شارت الساعتين (2H) و VWAP اليومي و Anchored VWAP",
+                    False, "intraday"
+                ))
             if len(weekly) >= 10:
-                charts_to_send.append(
-                    (weekly, f"{ticker} - Weekly (2Y)", "%b %y", 104, None, f"🗓️ {ticker} · الشارت الأسبوعي (Weekly) ومناطق العرض والطلب و VWAP", True)
-                )
+                charts_to_send.append((
+                    weekly, f"{ticker} - Weekly (2Y)", "%b %y", 104, None,
+                    f"🗓️ {ticker} · الشارت الأسبوعي (Weekly) ومناطق العرض والطلب",
+                    True, "none"
+                ))
 
-            for df_chart, chart_title, dt_fmt, limit_bars, custom_plan, caption_txt, use_full_supply in charts_to_send:
+            for df_chart, chart_title, dt_fmt, limit_bars, custom_plan, caption_txt, use_full_supply, v_mode in charts_to_send:
                 try:
                     img_bytes = _chart(
                         ticker, df_chart, chart_title,
                         date_fmt=dt_fmt, bars_limit=limit_bars,
-                        plan=custom_plan, full_supply=use_full_supply
+                        plan=custom_plan, full_supply=use_full_supply,
+                        vwap_mode=v_mode, session_vwap=session_vwap_val
                     )
                     if img_bytes:
                         net.post(
