@@ -1,15 +1,31 @@
+#!/usr/bin/env python3
+"""
+رادار الأسهم الأمريكي المتكامل (ملف واحد):
+1) رادار التداول الحركي (Finviz Top Gainers / New High / Most Active / Unusual Volume)
+2) بطاقات التنبيه الفورية + ملخص الجلسة + تقرير الإحصائيات المصور عند الإغلاق
+3) عند إرسال رمز سهم في تلغرام (24/7) → تقرير شامل كامل + 3 شارتات مستقلة (يومي، ساعتين، أسبوعي)
+   - اليومي والأسبوعي: مناطق العرض والطلب مكتملة + خط VWAP + خط Anchored VWAP
+   - الساعتين (2H): مناطق العرض والطلب ووقف الخسارة
+"""
 import html
 import io
 import json
+import math
 import os
 import random
 import re
+import signal
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
+from typing import Dict, List, Optional, Set, Tuple
 from urllib.parse import quote
 
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import pandas as pd
 import pytz
 import requests
 from requests.adapters import HTTPAdapter
@@ -34,8 +50,8 @@ except ImportError:
 # Configuration — environment variables override defaults
 # ---------------------------------------------------------------------------
 
-BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-CHAT_ID = os.getenv("CHAT_ID", "").strip()
+BOT_TOKEN = (os.getenv("BOT_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
+CHAT_ID = (os.getenv("CHAT_ID") or os.getenv("TELEGRAM_CHAT_ID") or "").strip()
 
 GEMINI_API_KEY = (os.getenv("GEMINI_API_KEY") or "").strip()
 GEMINI_MODEL = (os.getenv("GEMINI_MODEL") or "gemini-2.5-flash").strip()
@@ -56,6 +72,7 @@ RADAR_SESSION_ENV = (os.getenv("RADAR_SESSION") or "").strip().upper()
 INTERVAL_SECONDS = int(os.getenv("RADAR_INTERVAL_SECONDS", "180"))
 MAX_RUN_SECONDS = int(os.getenv("RADAR_MAX_RUN_SECONDS", "0"))
 CYCLE_SAFETY_BUFFER = int(os.getenv("RADAR_CYCLE_BUFFER", "20"))
+FAST_POLL_SECONDS = int(os.getenv("FAST_POLL_SECONDS", "5"))
 
 SEC_USER_AGENT = os.getenv(
     "SEC_USER_AGENT", "StockRadarBot/1.2 contact@example.com"
@@ -100,6 +117,21 @@ FINVIZ_SIGNALS = [
     ("ta_unusualvolume", "Unusual Volume", True),
 ]
 
+FORM_DESCRIPTIONS_AR = {
+    "6-K": "تقرير دوري لشركة أجنبية",
+    "8-K": "إفصاح عن حدث جوهري",
+    "10-Q": "تقرير مالي ربع سنوي",
+    "10-K": "تقرير مالي سنوي",
+    "20-F": "تقرير سنوي (شركة أجنبية)",
+    "424B5": "نشرة طرح/بيع أسهم",
+    "S-1": "تسجيل طرح أسهم جديد",
+    "S-3": "تسجيل رف (Shelf) لطرح أوراق مالية",
+    "F-1": "تسجيل طرح أسهم (شركة أجنبية)",
+    "F-3": "تسجيل رف أوراق مالية (شركة أجنبية)",
+    "SCHEDULE 13G": "إفصاح ملكية كبرى (+5%)",
+    "SCHEDULE 13D": "إفصاح ملكية نشطة (+5%)",
+}
+
 # ---------------------------------------------------------------------------
 # HTTP sessions and caches
 # ---------------------------------------------------------------------------
@@ -122,6 +154,7 @@ def create_http_session(headers, total_retries=3):
 
 finviz_session = create_http_session(FINVIZ_HEADERS, 3)
 sec_session = create_http_session(SEC_HEADERS, 2)
+net = create_http_session({"User-Agent": "Mozilla/5.0"}, 2)
 
 _cik_cache = None
 _cik_cache_time = 0.0
@@ -130,6 +163,11 @@ _sec_cache = {}
 _tech_cache = {}
 _ai_cache = {}
 _split_cache = {}
+_tr_cache = {}
+
+_state = None
+_last_tick = 0.0
+_busy = False
 
 
 # ---------------------------------------------------------------------------
@@ -137,6 +175,7 @@ _split_cache = {}
 # ---------------------------------------------------------------------------
 
 def load_state():
+    global _state
     today_ny = datetime.now(pytz.timezone("America/New_York")).strftime("%Y-%m-%d")
     default_state = {
         "date": today_ny,
@@ -145,29 +184,38 @@ def load_state():
         "was_open": False,
         "perf_log": {},
         "perf_report_date": None,
+        "tg_offset": 0,
     }
     if not os.path.exists(STATE_FILE):
-        return default_state
+        _state = default_state
+        return _state
     try:
         with open(STATE_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
         if data.get("date") != today_ny:
             default_state["was_open"] = bool(data.get("was_open", False))
-            return default_state
-        return {
+            default_state["tg_offset"] = data.get("tg_offset", 0)
+            _state = default_state
+            return _state
+        _state = {
             "date": today_ny,
             "stocks": data.get("stocks", {}),
             "last_summary_tickers": data.get("last_summary_tickers", []),
             "was_open": bool(data.get("was_open", False)),
             "perf_log": data.get("perf_log", {}),
             "perf_report_date": data.get("perf_report_date"),
+            "tg_offset": data.get("tg_offset", 0),
         }
+        return _state
     except Exception as exc:
         print(f"⚠️ تعذر قراءة ملف الحالة: {exc}")
-        return default_state
+        _state = default_state
+        return _state
 
 
 def save_state(state):
+    if state is None:
+        return
     try:
         os.makedirs(os.path.dirname(os.path.abspath(STATE_FILE)), exist_ok=True)
         tmp = f"{STATE_FILE}.tmp.{os.getpid()}"
@@ -182,24 +230,46 @@ def save_state(state):
 # General helpers
 # ---------------------------------------------------------------------------
 
+def _has_arabic(text):
+    return bool(re.search(r"[\u0600-\u06FF]", str(text or "")))
+
+
 def translate_to_arabic(text):
-    if not text or text in {"لايوجد", "لا يوجد خبر جديد اليوم"}:
+    text = str(text or "").strip()
+    if not text or text in {"لايوجد", "لا يوجد خبر جديد اليوم"} or _has_arabic(text):
         return text or "لا يوجد خبر جديد اليوم"
-    if not HAS_TRANSLATOR:
-        return text
+    if text in _tr_cache:
+        return _tr_cache[text]
+    if HAS_TRANSLATOR:
+        try:
+            result = GoogleTranslator(source="auto", target="ar").translate(text)
+            if result and result.strip():
+                _tr_cache[text] = result.strip()
+                return _tr_cache[text]
+        except Exception as exc:
+            print(f"⚠️ تعذر ترجمة النص عبر GoogleTranslator: {exc}")
     try:
-        result = GoogleTranslator(source="auto", target="ar").translate(text)
-        return result.strip() if result else text
+        r = net.get(
+            "https://translate.googleapis.com/translate_a/single",
+            params={"client": "gtx", "sl": "auto", "tl": "ar", "dt": "t", "q": text},
+            timeout=10,
+        )
+        if r.status_code == 200:
+            data = r.json()
+            translated = "".join(seg[0] for seg in (data[0] or []) if seg and seg[0]).strip()
+            if translated:
+                _tr_cache[text] = translated
+                return translated
     except Exception as exc:
-        print(f"⚠️ تعذر ترجمة الخبر: {exc}")
-        return text
+        print(f"⚠️ تعذر الترجمة البديلة: {type(exc).__name__}")
+    return text
 
 
 def to_float(value):
     if value is None:
         return None
-    s = str(value).replace(",", "").replace("%", "").replace("x", "").strip()
-    if not s or s.lower() in {"-", "nan", "none"}:
+    s = str(value).replace(",", "").replace("%", "").replace("x", "").replace("$", "").replace("+", "").strip()
+    if not s or s.lower() in {"-", "nan", "none", "n/a"}:
         return None
     multiplier = 1.0
     suffix = s[-1].upper()
@@ -338,24 +408,24 @@ def fetch_recent_reverse_split(ticker, lookback_days=RECENT_SPLIT_LOOKBACK_DAYS)
         splits = yf.Ticker(ticker).splits
         if splits is not None and not splits.empty:
             today_ny = datetime.now(pytz.timezone("America/New_York")).date()
-            for idx, ratio in reversed(list(splits.items())):
-                ratio_val = float(ratio)
-                if 0 < ratio_val < 1.0:
-                    split_date = idx.date() if hasattr(idx, "date") else idx
-                    days_ago = (today_ny - split_date).days
-                    if 0 <= days_ago <= lookback_days:
-                        merged = round(1.0 / ratio_val)
-                        ratio_text = (
-                            f"دمج {merged} سهم في 1"
-                            if abs((1.0 / ratio_val) - merged) < 0.05
-                            else f"دمج {1.0 / ratio_val:.2f} سهم في 1"
-                        )
-                        result = {
-                            "ratio_text": ratio_text,
-                            "date_str": split_date.strftime("%d/%m/%Y"),
-                            "days_ago": days_ago,
-                        }
-                    break
+            reverse_list = [(idx, float(r)) for idx, r in splits.items() if 0 < float(r) < 1.0]
+            if reverse_list:
+                idx, ratio_val = reverse_list[-1]
+                split_date = idx.date() if hasattr(idx, "date") else idx
+                days_ago = (today_ny - split_date).days
+                merged = round(1.0 / ratio_val)
+                ratio_text = (
+                    f"دمج {merged} سهم في 1"
+                    if abs((1.0 / ratio_val) - merged) < 0.05
+                    else f"دمج {1.0 / ratio_val:.2f} سهم في 1"
+                )
+                result = {
+                    "ratio_text": ratio_text,
+                    "date_str": split_date.strftime("%d/%m/%Y"),
+                    "days_ago": days_ago,
+                    "reverse_count": len(reverse_list),
+                    "is_recent": 0 <= days_ago <= lookback_days,
+                }
     except Exception as exc:
         print(f"⚠️ فحص التقسيم العكسي {ticker}: {exc}")
 
@@ -456,8 +526,8 @@ class FinvizNewsParser(HTMLParser):
             self.current_headline.append(data)
 
 
-def fetch_finviz_signal(signal, limit=FINVIZ_LIMIT):
-    url = f"https://finviz.com/screener.ashx?v=111&s={quote(signal)}"
+def fetch_finviz_signal(signal_name, limit=FINVIZ_LIMIT):
+    url = f"https://finviz.com/screener.ashx?v=111&s={quote(signal_name)}"
     time.sleep(random.uniform(0.8, 1.5))
     response = finviz_session.get(url, timeout=20)
     response.raise_for_status()
@@ -477,12 +547,12 @@ def fetch_finviz_signal(signal, limit=FINVIZ_LIMIT):
 
 def fetch_all_signals():
     result = {}
-    for signal, _, _ in FINVIZ_SIGNALS:
+    for signal_name, _, _ in FINVIZ_SIGNALS:
         try:
-            result[signal] = fetch_finviz_signal(signal)
+            result[signal_name] = fetch_finviz_signal(signal_name)
         except Exception as exc:
-            print(f"❌ Finviz {signal}: {exc}")
-            result[signal] = []
+            print(f"❌ Finviz {signal_name}: {exc}")
+            result[signal_name] = []
     return result
 
 
@@ -521,14 +591,6 @@ def fetch_stock_news(ticker):
 # ---------------------------------------------------------------------------
 # Yahoo Finance technical data — including calculated session VWAP
 # ---------------------------------------------------------------------------
-
-def _safe_float(value):
-    try:
-        value = float(value)
-        return value if value == value else None
-    except (TypeError, ValueError):
-        return None
-
 
 def calculate_session_vwap(intraday):
     if intraday is None or intraday.empty:
@@ -1008,7 +1070,7 @@ def fetch_sec_filings(ticker, cik=None, lookback_days=120):
     ticker = str(ticker or "").upper().strip()
     now = time.time()
     cached = _sec_cache.get(ticker)
-    if cached and now - cached[0] < 1800:
+    if cached and now - cached[0] < 1800 and lookback_days <= 120:
         return cached[1]
 
     empty = {"filings": [], "dilution_flags": [], "source_date": None}
@@ -1064,19 +1126,20 @@ def fetch_sec_filings(ticker, cik=None, lookback_days=120):
 
             upper_form = str(form).upper()
             if (
-                upper_form.startswith(("S-1", "S-3", "F-1", "F-3", "424B"))
+                upper_form.startswith(("S-1", "S-3", "F-1", "F-3", "424B", "POS AM"))
                 or (upper_form == "8-K" and "3.02" in str(items))
             ):
                 flags.append(row)
 
         result = {
-            "filings": filings[:6],
-            "dilution_flags": flags[:4],
+            "filings": filings[:15],
+            "dilution_flags": flags[:6],
             "source_date": datetime.now(pytz.timezone("America/New_York")).isoformat(
                 timespec="minutes"
             ),
         }
-        _sec_cache[ticker] = (now, result)
+        if lookback_days <= 120:
+            _sec_cache[ticker] = (now, result)
         return result
     except Exception as exc:
         print(f"⚠️ SEC filings {ticker}: {exc}")
@@ -1196,7 +1259,7 @@ def generate_ai_technical_note(
 
 
 # ---------------------------------------------------------------------------
-# Telegram and alert formatting
+# Telegram messaging
 # ---------------------------------------------------------------------------
 
 def send_telegram_message(message, parse_mode="HTML"):
@@ -1224,6 +1287,750 @@ def send_telegram_message(message, parse_mode="HTML"):
         return False
 
 
+def _send_long(lines):
+    chunk = ""
+    for line in lines:
+        if len(chunk) + len(line) > 3800:
+            send_telegram_message(chunk)
+            chunk = ""
+        chunk += line + "\n"
+    if chunk.strip():
+        send_telegram_message(chunk)
+
+
+# ---------------------------------------------------------------------------
+# التقرير الشامل + الشارتات الثلاثة (يومي، ساعتين، أسبوعي)
+# ---------------------------------------------------------------------------
+
+def _pct_report(now, then):
+    return f"{(now - then) / then * 100:+.1f}%" if then else "غير متاح"
+
+
+def _fmt_p_report(val):
+    if val is None:
+        return "غير متاح"
+    return f"${val:.4f}" if val < 1 else f"${val:.2f}"
+
+
+def _zones(df, price, supply_limit: int = 2):
+    if df is None or len(df) < 10:
+        return [], [], price * 0.03
+    h, l, c = df["High"], df["Low"], df["Close"].shift()
+    tr = (h - l).combine((h - c).abs(), max).combine((l - c).abs(), max)
+    atr = float(tr.tail(14).mean())
+    if math.isnan(atr) or atr <= 0:
+        atr = price * 0.03
+    band = atr * 0.25
+    pivots = []
+    for i in range(3, len(df) - 3):
+        if l.iloc[i] == l.iloc[i - 3:i + 4].min():
+            pivots.append(float(l.iloc[i]))
+        if h.iloc[i] == h.iloc[i - 3:i + 4].max():
+            pivots.append(float(h.iloc[i]))
+
+    def pick(levels, limit=None):
+        out = []
+        for x in levels:
+            if all(abs(x - y) > band * 2 for y in out):
+                out.append(x)
+        result = [(max(x - band, 0), x + band) for x in out]
+        return result[:limit] if limit else result
+
+    demand = pick(sorted((x for x in pivots if x < price), reverse=True), limit=2)
+    supply = pick(sorted(x for x in pivots if x > price), limit=supply_limit)
+    return demand, supply, atr
+
+
+def _build_trade_plan_report(daily, minute, price, demand, supply, atr):
+    atr = atr if (atr and atr > 0) else price * 0.04
+    decimals = 4 if price < 1 else 2
+
+    if len(demand) >= 2:
+        sup_1 = round((demand[0][0] + demand[0][1]) / 2, decimals)
+        sup_strong = round((demand[1][0] + demand[1][1]) / 2, decimals)
+        demand_floor_1 = demand[0][0]
+        demand_floor_2 = demand[1][0]
+    elif len(demand) == 1:
+        sup_1 = round((demand[0][0] + demand[0][1]) / 2, decimals)
+        sup_strong = round(max(sup_1 - atr * 1.2, daily["Low"].tail(30).min()), decimals)
+        demand_floor_1 = demand[0][0]
+        demand_floor_2 = sup_strong
+    else:
+        sup_1 = round(max(price - atr * 0.8, daily["Low"].tail(10).min()), decimals)
+        sup_strong = round(max(price - atr * 1.8, daily["Low"].tail(30).min()), decimals)
+        demand_floor_1 = sup_1
+        demand_floor_2 = sup_strong
+
+    recent_high = float(daily["High"].tail(10).max())
+    if len(minute) > 0:
+        recent_high = max(recent_high, float(minute["High"].max()))
+    if supply:
+        breakout = round(supply[0][1], decimals)
+    else:
+        breakout = round(max(recent_high, price * 1.015), decimals)
+
+    base = max(price, breakout)
+    t1 = round(base + atr * 1.0, decimals)
+    t2 = round(base + atr * 2.0, decimals)
+    t3 = round(base + atr * 3.2, decimals)
+    t4 = round(base + atr * 4.5, decimals)
+    t_ext = round(base + atr * 6.0, decimals)
+
+    stop_1 = round(max(demand_floor_1 - atr * 0.2, price - atr * 1.1), decimals)
+    stop_2 = round(max(demand_floor_2 - atr * 0.3, stop_1 - atr * 0.8), decimals)
+    stop_3 = round(max(stop_2 - atr * 1.0, daily["Low"].tail(60).min() * 0.98), decimals)
+
+    if stop_1 >= price:
+        stop_1 = round(price * 0.95, decimals)
+    if stop_2 >= stop_1:
+        stop_2 = round(stop_1 * 0.95, decimals)
+    if stop_3 >= stop_2:
+        stop_3 = round(stop_2 * 0.94, decimals)
+
+    return {
+        "sup_1": sup_1, "sup_strong": sup_strong, "breakout": breakout,
+        "t1": t1, "t2": t2, "t3": t3, "t4": t4, "t_ext": t_ext,
+        "stop_1": stop_1, "stop_2": stop_2, "stop_3": stop_3,
+    }
+
+
+def _detect_gaps(daily, hourly):
+    gaps = []
+    if len(daily) >= 3:
+        for i in range(max(1, len(daily) - 15), len(daily)):
+            prev_h = float(daily["High"].iloc[i - 1])
+            prev_l = float(daily["Low"].iloc[i - 1])
+            cur_l = float(daily["Low"].iloc[i])
+            cur_h = float(daily["High"].iloc[i])
+            dt = daily.index[i].strftime("%Y-%m-%d")
+            if cur_l > prev_h * 1.005:
+                gaps.append(f"فجوة صاعدة يومية ({dt}): {_fmt_p_report(prev_h)} - {_fmt_p_report(cur_l)}")
+            elif cur_h < prev_l * 0.995:
+                gaps.append(f"فجوة هابطة يومية ({dt}): {_fmt_p_report(cur_h)} - {_fmt_p_report(prev_l)}")
+
+    if hourly is not None and len(hourly) >= 3:
+        for i in range(max(1, len(hourly) - 20), len(hourly)):
+            prev_h = float(hourly["High"].iloc[i - 1])
+            prev_l = float(hourly["Low"].iloc[i - 1])
+            cur_l = float(hourly["Low"].iloc[i])
+            cur_h = float(hourly["High"].iloc[i])
+            if cur_l > prev_h * 1.006:
+                gaps.append(f"فجوة صاعدة (1H): {_fmt_p_report(prev_h)} - {_fmt_p_report(cur_l)}")
+                break
+            elif cur_h < prev_l * 0.994:
+                gaps.append(f"فجوة هابطة (1H): {_fmt_p_report(cur_h)} - {_fmt_p_report(prev_l)}")
+                break
+
+    return gaps[-3:] if gaps else ["لا توجد فجوات سعرية واضحة على الفريمات المفحوصة"]
+
+
+def _get_insider_and_sec_details(ticker):
+    cik = get_sec_cik_only(ticker)
+    if not cik:
+        return {
+            "insiders": ["• غير متاح (لا يوجد رقم CIK مسجل في SEC)"],
+            "filings": ["• لا توجد إفصاحات متاحة"],
+            "dilution": "غير متاح",
+            "raw_filings": [],
+            "raw_flags": [],
+        }
+    sec = fetch_sec_filings(ticker, cik=cik, lookback_days=180)
+    filings = sec.get("filings") or []
+    flags = sec.get("dilution_flags") or []
+
+    insiders = []
+    recent_forms = []
+    for row in filings:
+        form = str(row.get("form", "")).upper()
+        dt = row.get("date", "")
+        raw_label = str(row.get("label", "")).strip()
+        url = row.get("url", "")
+
+        if not raw_label or raw_label.upper() == form:
+            label = FORM_DESCRIPTIONS_AR.get(form, "إفصاح رسمي")
+        else:
+            label = raw_label
+
+        title = f"{form} · {dt} · {label}"
+        link = f'<a href="{url}">{html.escape(title)}</a>' if url else html.escape(title)
+        if form in {"4", "4/A", "3", "5", "144"}:
+            insiders.append(f"• {link}")
+        if len(recent_forms) < 4:
+            recent_forms.append(f"• {link}")
+
+    if not insiders:
+        insiders = ["• لا توجد صفقات مطلعين (Form 4 / 144) مسجلة خلال آخر 6 أشهر"]
+
+    if flags:
+        flag_titles = [f"{r['form']} ({r['date']})" for r in flags[:3]]
+        dilution = "⚠️ توجد نماذج تسجيل/إصدار أوراق مالية حديثة: " + " ، ".join(flag_titles)
+    else:
+        dilution = "✅ لم يُعثر على نماذج طرح أو تسجيل أوراق مالية/ورنتس حديثة"
+
+    return {
+        "insiders": insiders[:3],
+        "filings": recent_forms or ["• لا توجد إفصاحات حديثة"],
+        "dilution": dilution,
+        "raw_filings": filings,
+        "raw_flags": flags,
+    }
+
+
+def _news_arabic(tk, daily, ticker):
+    out = []
+    raw_items = []
+    seen_titles = set()
+    ny_tz = pytz.timezone("America/New_York")
+    today_ny = datetime.now(ny_tz).date()
+
+    for item in (tk.news or [])[:5]:
+        content = item.get("content") or item
+        title = (content.get("title") or "").strip()
+        if not title:
+            continue
+        norm_title = re.sub(r"\W+", "", title.lower())
+        if norm_title in seen_titles:
+            continue
+        seen_titles.add(norm_title)
+
+        try:
+            if content.get("pubDate"):
+                when = datetime.fromisoformat(content["pubDate"].replace("Z", "+00:00"))
+            else:
+                when = datetime.fromtimestamp(item["providerPublishTime"], timezone.utc)
+            when = when.astimezone(ny_tz)
+        except Exception:
+            when = None
+
+        reaction = ""
+        if when:
+            after = [i for i, d in enumerate(daily.index)
+                     if d.date() > when.date() or (d.date() == when.date() and when.hour < 9)]
+            if after and after[0] > 0:
+                base = float(daily["Close"].iloc[after[0] - 1])
+                reaction = f" · الأثر {_pct_report(float(daily['Close'].iloc[-1]), base)}"
+
+        ar_title = translate_to_arabic(title[:250])
+        if when and when.date() == today_ny:
+            date_text = f"خبر اليوم{reaction}"
+        elif when:
+            date_text = f"{when.strftime('%Y-%m-%d')}{reaction}"
+        else:
+            date_text = "حديث"
+
+        out.append(f"• {html.escape(ar_title)} ({date_text})")
+        raw_items.append({"en": title, "ar": ar_title, "date": when.strftime("%Y-%m-%d") if when else ""})
+        if len(out) >= 4:
+            break
+
+    return out, raw_items
+
+
+def _build_two_hour_df(hourly: pd.DataFrame) -> pd.DataFrame:
+    """تجميع شموع الساعة إلى شموع ساعتين (2H)."""
+    if hourly is None or hourly.empty:
+        return pd.DataFrame()
+    df = hourly.dropna(subset=["Open", "High", "Low", "Close"]).copy()
+    if df.empty:
+        return pd.DataFrame()
+    agg = {
+        "Open": "first",
+        "High": "max",
+        "Low": "min",
+        "Close": "last",
+    }
+    if "Volume" in df.columns:
+        agg["Volume"] = "sum"
+    df_2h = df.resample("2h").agg(agg).dropna(subset=["Open", "Close"])
+    return df_2h
+
+
+def _chart(ticker: str, df: pd.DataFrame, title: str, date_fmt: str = "%d %b",
+           bars_limit: int = 126, plan: Optional[dict] = None,
+           full_supply: bool = False) -> bytes:
+    data = df.tail(bars_limit)
+    price_now = float(data["Close"].iloc[-1])
+
+    if full_supply:
+        demand, supply, atr = _zones(df, price_now, supply_limit=4)
+        if plan is None:
+            plan = _build_trade_plan_report(df, pd.DataFrame(), price_now, demand, supply, atr)
+        # استكمال مناطق Supply الناقصة لليومي والأسبوعي حتى 3 مناطق واضحة
+        band = (atr if atr and atr > 0 else price_now * 0.03) * 0.25
+        for key in ("breakout", "t1", "t2", "t3"):
+            if len(supply) >= 3:
+                break
+            lvl = plan.get(key) if plan else None
+            if lvl and lvl > price_now and all(abs(lvl - (lo + hi) / 2) > band * 2 for lo, hi in supply):
+                supply.append((max(lvl - band, price_now * 1.001), lvl + band))
+        supply.sort(key=lambda z: z[0])
+    else:
+        # شارت الساعتين كما هو بدون تعديل
+        demand, supply, atr = _zones(data, price_now)
+        if plan is None:
+            plan = _build_trade_plan_report(data, pd.DataFrame(), price_now, demand, supply, atr)
+
+    fig, ax = plt.subplots(figsize=(10, 6), dpi=130)
+    for x, (_, r) in enumerate(data.iterrows()):
+        color = "#22c55e" if r["Close"] >= r["Open"] else "#ef4444"
+        ax.vlines(x, r["Low"], r["High"], color=color, linewidth=1)
+        ax.vlines(x, min(r["Open"], r["Close"]), max(r["Open"], r["Close"]),
+                  color=color, linewidth=4)
+
+    # إضافة VWAP و Anchored VWAP للشارتين اليومي والأسبوعي فقط
+    if full_supply and "Volume" in data.columns:
+        vol = data["Volume"].fillna(0).astype(float)
+        if vol.sum() > 0:
+            tp = (data["High"] + data["Low"] + data["Close"]) / 3.0
+            x_vals = list(range(len(data)))
+
+            # 1) VWAP (السعر مقابل VWAP - هل المشترون مسيطرون؟)
+            cum_vol = vol.cumsum().replace(0, float("nan"))
+            vwap = (tp * vol).cumsum() / cum_vol
+            ax.plot(x_vals, vwap.values, color="#0284c7", linewidth=1.6, label="VWAP")
+            last_vwap = float(vwap.dropna().iloc[-1])
+            vwap_txt = f"${last_vwap:.4f}" if last_vwap < 1 else f"${last_vwap:.2f}"
+            ax.text(
+                len(data) - 0.5, last_vwap, f" {vwap_txt} (VWAP)",
+                color="#0284c7", fontsize=7.5, fontweight="bold",
+                va="center", ha="left"
+            )
+
+            # 2) Anchored VWAP من أدنى قاع للموجة الصاعدة (هل الموجة الصاعدة تحتفظ بقوتها؟)
+            anchor_pos = int(data["Low"].values.argmin())
+            avwap_series = pd.Series(float("nan"), index=data.index)
+            sub_vol = vol.iloc[anchor_pos:]
+            sub_cum_vol = sub_vol.cumsum().replace(0, float("nan"))
+            avwap_sub = (tp.iloc[anchor_pos:] * sub_vol).cumsum() / sub_cum_vol
+            avwap_series.iloc[anchor_pos:] = avwap_sub.values
+            ax.plot(
+                x_vals, avwap_series.values, color="#9333ea",
+                linestyle="-.", linewidth=1.7, label="Anchored VWAP"
+            )
+            ax.scatter([anchor_pos], [float(data["Low"].iloc[anchor_pos])], color="#9333ea", s=28, zorder=5)
+            last_avwap = float(avwap_sub.dropna().iloc[-1])
+            avwap_txt = f"${last_avwap:.4f}" if last_avwap < 1 else f"${last_avwap:.2f}"
+            ax.text(
+                len(data) - 0.5, last_avwap, f" {avwap_txt} (AVWAP)",
+                color="#9333ea", fontsize=7.5, fontweight="bold",
+                va="center", ha="left"
+            )
+
+    for zones, color, label in ((demand, "#22c55e", "Demand"), (supply, "#ef4444", "Supply")):
+        for i, (low, high) in enumerate(zones):
+            ax.axhspan(low, high, color=color, alpha=0.18, label=label if i == 0 else None)
+            if label == "Supply":
+                mid = (low + high) / 2
+                price_txt = f"${mid:.4f}" if mid < 1 else f"${mid:.2f}"
+                ax.text(
+                    len(data) - 0.5, mid, f" {price_txt}",
+                    color="#b91c1c", fontsize=8, fontweight="bold",
+                    va="center", ha="left"
+                )
+
+    if plan:
+        stops = [
+            (plan.get("stop_1"), "#f59e0b", "SL1"),
+            (plan.get("stop_2"), "#ea580c", "SL2"),
+            (plan.get("stop_3"), "#991b1b", "SL3"),
+        ]
+        for idx, (s_val, s_color, s_tag) in enumerate(stops):
+            if s_val is not None:
+                ax.axhline(
+                    s_val, color=s_color, linestyle="--", linewidth=1.1, alpha=0.85,
+                    label="Stop Loss" if idx == 0 else None
+                )
+                s_txt = f"${s_val:.4f}" if s_val < 1 else f"${s_val:.2f}"
+                ax.text(
+                    len(data) - 0.5, s_val, f" {s_txt} ({s_tag})",
+                    color=s_color, fontsize=7.5, fontweight="bold",
+                    va="center", ha="left"
+                )
+
+    ax.set_xlim(-1, len(data) + 14)
+    step = max(len(data) // 6, 1)
+    ax.set_xticks(range(0, len(data), step))
+    ax.set_xticklabels([d.strftime(date_fmt) for d in data.index[::step]])
+    ax.set_title(title)
+    if demand or supply or plan:
+        ax.legend(loc="upper left")
+    buffer = io.BytesIO()
+    fig.savefig(buffer, format="png", bbox_inches="tight")
+    plt.close(fig)
+    return buffer.getvalue()
+
+
+def _extract_catalysts_free(tk, ticker: str, info: dict, sec_details: dict,
+                            raw_news: list, recent_split: Optional[dict]) -> str:
+    """استخراج المحفزات الحالية والمستقبلية تلقائياً بدون الحاجة لمفتاح API."""
+    current_cats = []
+    future_cats = []
+
+    catalyst_keywords = [
+        ("contract", "عقد جديد / اتفاقية تجارية"),
+        ("acqui", "استحواذ / اندماج"),
+        ("merger", "اندماج استراتيجي"),
+        ("fda", "تطور تنظيمي / موافقة FDA"),
+        ("approv", "موافقة رسمية / ترخيص"),
+        ("partner", "شراكة استراتيجية"),
+        ("revenue", "نتائج إيرادات ونمو مالي"),
+        ("earnings", "إعلان نتائج مالية"),
+        ("patent", "براءة اختراع جديدة"),
+        ("ai ", "توسع في الذكاء الاصطناعي"),
+        ("launch", "إطلاق منتج أو خدمة جديدة"),
+        ("offering", "طرح أسهم / تمويل"),
+        ("split", "إعادة هيكلة الأسهم (تقسيم)"),
+        ("compliance", "تحديث الامتثال لقواعد الإدراج"),
+        ("nasdaq", "إشعار أو تحديث من ناسداك"),
+    ]
+
+    for item in raw_news[:3]:
+        en_low = item["en"].lower()
+        tag = ""
+        for kw, ar_tag in catalyst_keywords:
+            if kw in en_low:
+                tag = f"[{ar_tag}] "
+                break
+        dt_str = f" ({item['date']})" if item["date"] else ""
+        current_cats.append(f"• {tag}{item['ar']}{dt_str}")
+
+    if recent_split and recent_split.get("is_recent"):
+        current_cats.append(
+            f"• هيكلة رأس المال: {recent_split['ratio_text']} بتاريخ {recent_split['date_str']}."
+        )
+
+    raw_flags = sec_details.get("raw_flags") or []
+    if raw_flags:
+        latest_flag = raw_flags[0]
+        current_cats.append(
+            f"• ملف تمويل/طرح SEC ({latest_flag['form']}) بتاريخ {latest_flag['date']}."
+        )
+
+    if not current_cats:
+        current_cats.append("• حركة سعرية مدفوعة بالسيولة والمضاربة الفنية دون إعلان جوهري جديد اليوم.")
+
+    try:
+        cal = tk.calendar
+        earnings_date_str = None
+        if isinstance(cal, dict) and "Earnings Date" in cal:
+            ed = cal["Earnings Date"]
+            if isinstance(ed, list) and ed:
+                earnings_date_str = str(ed[0])[:10]
+            elif ed:
+                earnings_date_str = str(ed)[:10]
+        elif hasattr(cal, "empty") and not cal.empty and "Earnings Date" in cal.index:
+            val = cal.loc["Earnings Date"].iloc[0]
+            earnings_date_str = str(val)[:10]
+
+        if earnings_date_str:
+            future_cats.append(f"• موعد إعلان النتائج المالية القادمة (Earnings): {earnings_date_str}")
+    except Exception:
+        pass
+
+    target_mean = to_float(info.get("targetMeanPrice"))
+    rec_key = info.get("recommendationKey")
+    if target_mean and target_mean > 0:
+        rec_ar = translate_to_arabic(str(rec_key).replace("_", " ")) if rec_key else ""
+        rec_part = f" (التقييم: {rec_ar})" if rec_ar else ""
+        future_cats.append(f"• متوسط السعر المستهدف للمحللين: {_fmt_p_report(target_mean)}{rec_part}")
+
+    if raw_flags:
+        future_cats.append("• احتمالية تنفيذ أو إغلاق طروحات أوراق مالية مسجلة مسبقاً لدى SEC.")
+
+    if not future_cats:
+        future_cats.append("• ترقب إعلان النتائج الربعية القادمة أو بيانات تحديث الأعمال من الشركة.")
+
+    lines = ["<b>المحفزات الحالية:</b>"] + current_cats[:3] + [
+        "\n<b>المحفزات المستقبلية:</b>"
+    ] + future_cats[:3]
+    return "\n".join(lines)
+
+
+def _ai_reading_with_search(tk, ticker, facts, info, sec_details, raw_news, recent_split):
+    if ENABLE_AI_ANALYSIS and GEMINI_API_KEY:
+        prompt = (
+            f"أنت محلل أسهم أمريكية خبير. حدد للسهم {ticker} باللغة العربية ما هي المحفزات (Catalysts) "
+            "الحالية والمستقبلية، في 6 إلى 9 أسطر مركزة، اعتماداً على البيانات المرفقة أدناه ونتائج بحث جوجل الحية فقط. "
+            "قسّم الإجابة إلى قسمين: «المحفزات الحالية» و«المحفزات المستقبلية». "
+            "لا تخترع أرقاماً سعرية من عندك والتزم بالمستويات المذكورة في البيانات.\n\n" + facts
+        )
+        config = {"temperature": 0.2, "maxOutputTokens": 1000}
+        if "2.5-flash" in GEMINI_MODEL:
+            config["thinkingConfig"] = {"thinkingBudget": 0}
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+        headers = {"x-goog-api-key": GEMINI_API_KEY}
+        for use_search in (True, False):
+            payload = {
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": config,
+            }
+            if use_search:
+                payload["tools"] = [{"google_search": {}}]
+            try:
+                r = net.post(url, headers=headers, json=payload, timeout=30)
+                if r.status_code != 200:
+                    continue
+                candidates = r.json().get("candidates") or []
+                if not candidates:
+                    continue
+                parts = (candidates[0].get("content") or {}).get("parts") or []
+                text = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
+                if text:
+                    return html.escape(text)
+            except Exception as exc:
+                print(f"⚠️ Gemini ({'search' if use_search else 'base'}): {type(exc).__name__}")
+
+    return _extract_catalysts_free(tk, ticker, info, sec_details, raw_news, recent_split)
+
+
+def send_report(ticker: str):
+    if not HAS_YFINANCE:
+        send_telegram_message("❌ مكتبة yfinance غير مثبتة.")
+        return
+
+    ticker = ticker.upper().replace(".", "-")
+    send_telegram_message(f"⏳ جاري إعداد التقرير الشامل لـ <b>{html.escape(ticker)}</b>…")
+    try:
+        tk = yf.Ticker(ticker)
+        daily = tk.history(period="1y", interval="1d", auto_adjust=False)
+        daily = daily.dropna(subset=["Close"])
+        if len(daily) < 2:
+            send_telegram_message(f"❌ لا توجد بيانات كافية لـ {ticker}")
+            return
+
+        minute = tk.history(period="1d", interval="1m", prepost=True, auto_adjust=False)
+        hourly = tk.history(period="60d", interval="1h", prepost=True, auto_adjust=False)
+        weekly = tk.history(period="2y", interval="1wk", auto_adjust=False).dropna(subset=["Close"])
+        two_hour = _build_two_hour_df(hourly)
+
+        close = daily["Close"]
+        price = float(minute["Close"].dropna().iloc[-1]) if len(minute) else float(close.iloc[-1])
+        today = datetime.now(pytz.timezone("America/New_York")).date()
+        prev = float(close.iloc[-2] if daily.index[-1].date() == today else close.iloc[-1])
+
+        try:
+            info = tk.info or {}
+        except Exception:
+            info = {}
+
+        company_name = info.get("shortName") or info.get("longName") or ticker
+        country = info.get("country") or "غير متاح"
+        exchange = info.get("exchange") or info.get("fullExchangeName") or "غير متاح"
+        sector = info.get("sector") or "غير متاح"
+        industry = info.get("industry") or "غير متاح"
+        beta_raw = info.get("beta")
+        beta_str = f"{float(beta_raw):+.2f}" if beta_raw is not None else "غير متاح"
+
+        summary_en = (info.get("longBusinessSummary") or "").strip()
+        if summary_en:
+            sentences = re.split(r'(?<=[.!?])\s+', summary_en)
+            short_en = " ".join(sentences[:2])
+            if len(short_en) > 450:
+                short_en = short_en[:450].rsplit(" ", 1)[0] + "."
+            summary_ar = translate_to_arabic(short_en)
+        else:
+            summary_ar = "لا يتوفر وصف مفصل لنشاط الشركة."
+
+        f_val = to_float(info.get("floatShares"))
+        f_valid = f_val is not None and not math.isnan(f_val) and f_val > 0
+        float_str = f"{int(f_val):,}" if f_valid else "غير متاح"
+
+        demand, supply, atr = _zones(daily, price)
+        plan = _build_trade_plan_report(daily, minute, price, demand, supply, atr)
+        gaps = _detect_gaps(daily, hourly)
+        sec_details = _get_insider_and_sec_details(ticker)
+        news_lines, raw_news = _news_arabic(tk, daily, ticker)
+        recent_split = fetch_recent_reverse_split(ticker)
+
+        sections = [
+            f"📊 <b>تقرير السهم الشامل · {html.escape(ticker)}</b> ({html.escape(company_name)})",
+            f"💵 السعر اللحظي/الممتد: <code>{_fmt_p_report(price)}</code> · الحركة: <code>{_pct_report(price, prev)}</code>",
+            f"📈 حجم آخر جلسة ({daily.index[-1]:%Y-%m-%d}): <code>{int(daily['Volume'].iloc[-1]):,}</code>"
+            f" · متوسط 20 يوماً: <code>{int(daily['Volume'].tail(20).mean()):,}</code>",
+        ]
+
+        perf = []
+        if len(minute):
+            older = minute[minute.index <= minute.index[-1] - timedelta(hours=1)]
+            if len(older):
+                perf.append(f"ساعة {_pct_report(price, float(older['Close'].iloc[-1]))}")
+        for label, bars in (("يوم", 1), ("أسبوع", 5), ("شهر", 21),
+                            ("3 أشهر", 63), ("6 أشهر", 126), ("سنة", 250)):
+            if label == "يوم":
+                perf.append(f"يوم {_pct_report(price, prev)}")
+            elif len(close) > bars:
+                perf.append(f"{label} {_pct_report(price, float(close.iloc[-1 - bars]))}")
+        sections.append("⏱️ الأداء: " + " · ".join(perf))
+
+        sections.extend([
+            "\n📋 <b>خطة الدخول والأهداف (حسابية):</b>",
+            f"🛡️ الدخول من الدعم: <code>{_fmt_p_report(plan['sup_1'])}</code> · "
+            f"الدعم القوي: <code>{_fmt_p_report(plan['sup_strong'])}</code>",
+            f"📍 أو الاختراق أعلى: <code>{_fmt_p_report(plan['breakout'])}</code>",
+            f"🎯 هدف أول: <code>{_fmt_p_report(plan['t1'])}</code> · "
+            f"هدف ثاني: <code>{_fmt_p_report(plan['t2'])}</code>",
+            f"🎯 هدف ثالث: <code>{_fmt_p_report(plan['t3'])}</code> · "
+            f"هدف رابع: <code>{_fmt_p_report(plan['t4'])}</code>",
+            f"🟢 <b>وقد يصل إلى:</b> <code>{_fmt_p_report(plan['t_ext'])}</code>",
+            f"⛔ <b>وقف الخسارة:</b> أولي <code>{_fmt_p_report(plan['stop_1'])}</code> · "
+            f"ثاني <code>{_fmt_p_report(plan['stop_2'])}</code> · "
+            f"دموي <code>{_fmt_p_report(plan['stop_3'])}</code>",
+        ])
+
+        fmt_z = lambda z: " | ".join(f"{_fmt_p_report(a)}-{_fmt_p_report(b)}" for a, b in z) or "لا توجد"
+        sections.extend([
+            "\n🧭 <b>مناطق السيولة وسلوك السعر:</b>",
+            f"🟢 مناطق الطلب: <code>{fmt_z(demand)}</code>",
+            f"🔴 مناطق العرض: <code>{fmt_z(supply[:2])}</code>",
+            f"📌 أعلى/أدنى سنة: <code>{_fmt_p_report(daily['High'].max())}</code> / "
+            f"<code>{_fmt_p_report(daily['Low'].min())}</code>",
+            "🕳️ <b>فحص الفجوات السعرية (Gaps):</b>",
+        ])
+        sections.extend(f"• {html.escape(g)}" for g in gaps)
+
+        if recent_split:
+            is_recent = recent_split.get("is_recent", False)
+            title = "تحذير: تقسيم عكسي حديث" if is_recent else "معلومة: تقسيم عكسي سابق"
+            count = recent_split.get("reverse_count", 1)
+            sections.extend([
+                f"\n🔴 <b>{title}</b>",
+                f"📊 {html.escape(recent_split['ratio_text'])}",
+                f"📅 تاريخ التقسيم: <code>{recent_split['date_str']}</code>",
+                f"⏳ عدد الأيام منذ التقسيم: <code>{recent_split['days_ago']}</code>",
+                f"🔁 عدد مرات التقسيم العكسي: <code>{count}</code>",
+            ])
+
+        sections.extend([
+            "\n🏢 <b>بطاقة الشركة:</b>",
+            f"📝 النشاط: {html.escape(summary_ar)}",
+            f"🌍 الدولة: <code>{html.escape(str(country))}</code> · "
+            f"🏛️ البورصة الرئيسية: <code>{html.escape(str(exchange))}</code>",
+            f"🏭 القطاع: <code>{html.escape(str(sector))}</code> · "
+            f"🏷️ الصناعة: <code>{html.escape(str(industry))}</code>",
+            f"⚡ معامل بيتا (Beta): <code>{beta_str}</code> · "
+            f"🌊 الفلوت: <code>{float_str}</code>",
+        ])
+
+        sections.extend([
+            "\n🏛️ <b>SEC – التخفيف والإصدارات وصفقات المطلعين:</b>",
+            html.escape(sec_details["dilution"]),
+            "👔 <b>رادار صفقات المطلعين (Insider Trading):</b>",
+        ])
+        sections.extend(sec_details["insiders"])
+        sections.append("📄 <b>أحدث نماذج الإفصاح (SEC Filings):</b>")
+        sections.extend(sec_details["filings"])
+
+        sections.append("\n📰 <b>آخر الأخبار (مترجمة للعربية):</b>")
+        sections.extend(news_lines or ["• لا توجد أخبار حديثة متاحة"])
+
+        facts = re.sub(r"<[^>]+>", "", "\n".join(sections))
+        reading = _ai_reading_with_search(tk, ticker, facts, info, sec_details, raw_news, recent_split)
+        sections.extend([
+            "\n🤖 <b>ماهي المحفزات الحالية أو المستقبلية Catalysts:</b>",
+            reading,
+        ])
+
+        _send_long(sections)
+
+        # إرسال 3 شارتات مستقلة: اليومي، الساعتين، الأسبوعي
+        charts_to_send = [
+            (daily, f"{ticker} - Daily (6M)", "%d %b", 126, plan, f"📈 {ticker} · الشارت اليومي ومناطق العرض والطلب و VWAP", True),
+        ]
+        if len(two_hour) >= 10:
+            charts_to_send.append(
+                (two_hour, f"{ticker} - 2H", "%d %b %H:%M", 100, None, f"⏱️ {ticker} · شارت الساعتين (2H) ومناطق العرض والطلب", False)
+            )
+        if len(weekly) >= 10:
+            charts_to_send.append(
+                (weekly, f"{ticker} - Weekly (2Y)", "%b %y", 104, None, f"🗓️ {ticker} · الشارت الأسبوعي (Weekly) ومناطق العرض والطلب و VWAP", True)
+            )
+
+        for df_chart, chart_title, dt_fmt, limit_bars, custom_plan, caption_txt, use_full_supply in charts_to_send:
+            try:
+                img_bytes = _chart(
+                    ticker, df_chart, chart_title,
+                    date_fmt=dt_fmt, bars_limit=limit_bars,
+                    plan=custom_plan, full_supply=use_full_supply
+                )
+                net.post(
+                    f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
+                    data={"chat_id": CHAT_ID, "caption": caption_txt},
+                    files={"photo": ("chart.png", img_bytes, "image/png")},
+                    timeout=30,
+                ).raise_for_status()
+            except Exception as exc:
+                print(f"⚠️ شارت {chart_title}: {type(exc).__name__}")
+
+    except Exception as exc:
+        print(f"⚠️ تقرير {ticker}: {exc}")
+        send_telegram_message(f"❌ تعذر إعداد تقرير {ticker}")
+
+
+# ---------------------------------------------------------------------------
+# أوامر التلغرام (يعمل 24/7)
+# ---------------------------------------------------------------------------
+
+def check_commands():
+    if not BOT_TOKEN or not CHAT_ID or _state is None:
+        return
+    try:
+        r = net.get(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates",
+            params={"offset": _state.get("tg_offset", 0), "timeout": 0},
+            timeout=8,
+        )
+        updates = r.json().get("result") or []
+    except Exception as e:
+        print(f"⚠️ getUpdates: {type(e).__name__}")
+        return
+
+    for update in updates:
+        _state["tg_offset"] = update["update_id"] + 1
+        msg = update.get("message") or update.get("channel_post") or {}
+        chat = msg.get("chat") or {}
+        if CHAT_ID not in (str(chat.get("id")), "@" + str(chat.get("username") or "")):
+            continue
+        if time.time() - msg.get("date", 0) > 600:
+            continue
+        text = (msg.get("text") or "").strip()
+        match = re.fullmatch(
+            r"(?:/report(?:@\w+)?\s+)?\$?([A-Za-z]{1,5}(?:[.-][A-Za-z])?)",
+            text,
+        )
+        if match:
+            save_state(_state)
+            send_report(match.group(1).upper().replace(".", "-"))
+
+
+def tick_commands():
+    """فحص الأوامر بشكل دوري (حتى أثناء الانتظار أو إغلاق السوق)."""
+    global _last_tick, _busy
+    if _busy or time.time() - _last_tick < FAST_POLL_SECONDS:
+        return
+    _busy = True
+    try:
+        check_commands()
+    except Exception as e:
+        print(f"⚠️ أوامر: {e}")
+    finally:
+        _last_tick = time.time()
+        _busy = False
+
+
+def sleep_with_commands(seconds: float):
+    end_sleep = time.time() + max(0.0, seconds)
+    while time.time() < end_sleep:
+        tick_commands()
+        remaining = end_sleep - time.time()
+        if remaining <= 0:
+            break
+        time.sleep(min(2.0, remaining))
+
+
+# ---------------------------------------------------------------------------
+# Alert formatting & individual stock cards
+# ---------------------------------------------------------------------------
+
 def get_min_volume(session_name):
     for cfg in SESSION_CONFIG.values():
         if cfg["key"] == session_name:
@@ -1241,6 +2048,7 @@ def send_stock_cards(
     min_volume = get_min_volume(session_name)
 
     for stock in stocks:
+        tick_commands()
         if deadline is not None and time.time() >= deadline:
             print("⏳ انتهت مهلة الدورة؛ تأجيل بقية الأسهم.")
             break
@@ -1344,7 +2152,7 @@ def send_stock_cards(
         if float_value:
             lines.append(f"🌊 الفلوت (الأسهم الحرة): <code>{html.escape(float_value)}</code>")
 
-        if recent_split:
+        if recent_split and recent_split.get("is_recent"):
             lines.extend([
                 "\n🔴 <b>تحذير: تقسيم عكسي حديث</b>",
                 f"📊 {html.escape(recent_split['ratio_text'])}",
@@ -1457,9 +2265,9 @@ def build_summary_report(session_key, session_title, signals_data, state):
     used = set()
     combined = []
 
-    for signal, label, positive_only in FINVIZ_SIGNALS:
+    for signal_name, label, positive_only in FINVIZ_SIGNALS:
         batch = filter_signal_stocks(
-            signals_data.get(signal, []), session_key,
+            signals_data.get(signal_name, []), session_key,
             positive_only=positive_only, skip_tickers=used
         )
         for item in batch:
@@ -1525,10 +2333,10 @@ def run_individual_alerts(session_name, signals_data, state, deadline=None):
     persist = lambda: save_state(state)
     ai_budget = {"remaining": max(0, AI_MAX_ALERTS_PER_CYCLE)}
 
-    for signal, label, positive_only in FINVIZ_SIGNALS:
+    for signal_name, label, positive_only in FINVIZ_SIGNALS:
         if deadline is not None and time.time() >= deadline:
             break
-        batch = signals_data.get(signal, [])
+        batch = signals_data.get(signal_name, [])
         send_stock_cards(
             session_name, batch, label, stock_state,
             positive_only=positive_only, skip_tickers=seen,
@@ -1582,7 +2390,6 @@ def record_opportunity(perf_log, ticker, price, entry, stop, targets):
 
 
 def _fetch_bars(ticker, start_ts, day):
-    import yfinance as yf
     frame = yf.Ticker(ticker).history(
         start=day.isoformat(), end=(day + timedelta(days=1)).isoformat(),
         interval="1m", prepost=True, auto_adjust=False,
@@ -1746,7 +2553,7 @@ def _text_report(rows, stats):
     return lines
 
 
-def send_performance_report(state, token, chat_id, save_state, send_message):
+def send_performance_report(state, token, chat_id, save_state_fn, send_message_fn):
     now = datetime.now(NY)
     today = now.date()
     if now.weekday() >= 5 or (now.hour, now.minute) < (16, 2):
@@ -1793,14 +2600,18 @@ def send_performance_report(state, token, chat_id, save_state, send_message):
             print(f"⚠️ تعذر إرسال صورة التقرير ({type(exc).__name__})؛ إرسال نصي.")
             lines = _text_report(rows, stats)
             for start in range(0, len(lines), 40):
-                if not send_message("\n".join(lines[start:start + 40])):
+                if not send_message_fn("\n".join(lines[start:start + 40])):
                     return
 
         state["perf_report_date"] = today.isoformat()
-        save_state(state)
+        save_state_fn(state)
     except Exception as exc:
         print(f"⚠️ تقرير الأداء: {exc}")
 
+
+# ---------------------------------------------------------------------------
+# Main 24/7 loop
+# ---------------------------------------------------------------------------
 
 def run_session_batch():
     mode_label = "24/7 مستمر" if MAX_RUN_SECONDS <= 0 else f"{MAX_RUN_SECONDS}s"
@@ -1818,6 +2629,7 @@ def run_session_batch():
 
     try:
         while within_runtime():
+            tick_commands()
             send_performance_report(state, BOT_TOKEN, CHAT_ID, save_state, send_telegram_message)
             session_key, session_title = get_market_session_and_name()
 
@@ -1855,6 +2667,7 @@ def run_session_batch():
 
                 try:
                     data = fetch_all_signals()
+                    tick_commands()
                     report, tickers = build_summary_report(
                         session_key, session_title, data, state
                     )
@@ -1880,8 +2693,8 @@ def run_session_batch():
                 if MAX_RUN_SECONDS > 0 and (wake_at - start >= MAX_RUN_SECONDS):
                     break
                 sleep_for = max(0, wake_at - time.time())
-                print(f"💤 الدورة التالية بعد {int(sleep_for)} ثانية.")
-                time.sleep(sleep_for)
+                print(f"💤 الدورة التالية بعد {int(sleep_for)} ثانية (الأوامر تعمل).")
+                sleep_with_commands(sleep_for)
 
             else:
                 if state.get("was_open"):
@@ -1903,7 +2716,7 @@ def run_session_batch():
                     sleep_chunk = min(wait + 0.2 if wait else 60, 60)
 
                 print(f"😴 السوق مغلق (الرد على التقارير نشط)؛ فحص الجلسة بعد {int(sleep_chunk)} ثانية.")
-                time.sleep(sleep_chunk)
+                sleep_with_commands(sleep_chunk)
                 last_session = None
 
     except KeyboardInterrupt:
@@ -1914,6 +2727,7 @@ def run_session_batch():
 
 
 if __name__ == "__main__":
-    import radar_extras
-    radar_extras.install(sys.modules[__name__])
+    def stop(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, stop)
     run_session_batch()
