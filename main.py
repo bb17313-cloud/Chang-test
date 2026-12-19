@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-رادار الأسهم الأمريكي المتكامل (ملف واحد):
+رادار الأسهم الأمريكي المتكامل (ملف واحد - main.py):
 1) رادار التداول الحركي (Finviz Top Gainers / New High / Most Active / Unusual Volume)
 2) بطاقات التنبيه الفورية + ملخص الجلسة + تقرير الإحصائيات المصور عند الإغلاق
 3) عند إرسال رمز سهم في تلغرام (24/7) → تقرير شامل كامل + 3 شارتات مستقلة (يومي، ساعتين، أسبوعي)
@@ -15,21 +15,46 @@ import os
 import random
 import re
 import signal
+import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Optional
 from urllib.parse import quote
 
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import pandas as pd
 import pytz
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+
+
+def _ensure_package(pkg_name: str, import_name: Optional[str] = None):
+    mod_name = import_name or pkg_name
+    try:
+        return __import__(mod_name)
+    except ImportError:
+        try:
+            subprocess.check_call(
+                [sys.executable, "-m", "pip", "install", "--quiet", pkg_name],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return __import__(mod_name)
+        except Exception as exc:
+            print(f"⚠️ تعذر تثبيت/استيراد {pkg_name}: {exc}")
+            return None
+
+
+pd = _ensure_package("pandas")
+matplotlib = _ensure_package("matplotlib")
+if matplotlib is not None:
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    HAS_MATPLOTLIB = True
+else:
+    plt = None
+    HAS_MATPLOTLIB = False
 
 try:
     import yfinance as yf
@@ -1362,7 +1387,7 @@ def _build_trade_plan_report(daily, minute, price, demand, supply, atr):
         demand_floor_2 = sup_strong
 
     recent_high = float(daily["High"].tail(10).max())
-    if len(minute) > 0:
+    if minute is not None and len(minute) > 0:
         recent_high = max(recent_high, float(minute["High"].max()))
     if supply:
         breakout = round(supply[0][1], decimals)
@@ -1526,13 +1551,13 @@ def _news_arabic(tk, daily, ticker):
     return out, raw_items
 
 
-def _build_two_hour_df(hourly: pd.DataFrame) -> pd.DataFrame:
+def _build_two_hour_df(hourly):
     """تجميع شموع الساعة إلى شموع ساعتين (2H)."""
     if hourly is None or hourly.empty:
-        return pd.DataFrame()
+        return None
     df = hourly.dropna(subset=["Open", "High", "Low", "Close"]).copy()
     if df.empty:
-        return pd.DataFrame()
+        return None
     agg = {
         "Open": "first",
         "High": "max",
@@ -1545,17 +1570,19 @@ def _build_two_hour_df(hourly: pd.DataFrame) -> pd.DataFrame:
     return df_2h
 
 
-def _chart(ticker: str, df: pd.DataFrame, title: str, date_fmt: str = "%d %b",
+def _chart(ticker: str, df, title: str, date_fmt: str = "%d %b",
            bars_limit: int = 126, plan: Optional[dict] = None,
-           full_supply: bool = False) -> bytes:
+           full_supply: bool = False) -> Optional[bytes]:
+    if not HAS_MATPLOTLIB or df is None or len(df) == 0:
+        return None
+
     data = df.tail(bars_limit)
     price_now = float(data["Close"].iloc[-1])
 
     if full_supply:
         demand, supply, atr = _zones(df, price_now, supply_limit=4)
         if plan is None:
-            plan = _build_trade_plan_report(df, pd.DataFrame(), price_now, demand, supply, atr)
-        # استكمال مناطق Supply الناقصة لليومي والأسبوعي حتى 3 مناطق واضحة
+            plan = _build_trade_plan_report(df, None, price_now, demand, supply, atr)
         band = (atr if atr and atr > 0 else price_now * 0.03) * 0.25
         for key in ("breakout", "t1", "t2", "t3"):
             if len(supply) >= 3:
@@ -1565,10 +1592,9 @@ def _chart(ticker: str, df: pd.DataFrame, title: str, date_fmt: str = "%d %b",
                 supply.append((max(lvl - band, price_now * 1.001), lvl + band))
         supply.sort(key=lambda z: z[0])
     else:
-        # شارت الساعتين كما هو بدون تعديل
         demand, supply, atr = _zones(data, price_now)
         if plan is None:
-            plan = _build_trade_plan_report(data, pd.DataFrame(), price_now, demand, supply, atr)
+            plan = _build_trade_plan_report(data, None, price_now, demand, supply, atr)
 
     fig, ax = plt.subplots(figsize=(10, 6), dpi=130)
     for x, (_, r) in enumerate(data.iterrows()):
@@ -1577,14 +1603,13 @@ def _chart(ticker: str, df: pd.DataFrame, title: str, date_fmt: str = "%d %b",
         ax.vlines(x, min(r["Open"], r["Close"]), max(r["Open"], r["Close"]),
                   color=color, linewidth=4)
 
-    # إضافة VWAP و Anchored VWAP للشارتين اليومي والأسبوعي فقط
-    if full_supply and "Volume" in data.columns:
+    if full_supply and pd is not None and "Volume" in data.columns:
         vol = data["Volume"].fillna(0).astype(float)
         if vol.sum() > 0:
             tp = (data["High"] + data["Low"] + data["Close"]) / 3.0
             x_vals = list(range(len(data)))
 
-            # 1) VWAP (السعر مقابل VWAP - هل المشترون مسيطرون؟)
+            # 1) VWAP
             cum_vol = vol.cumsum().replace(0, float("nan"))
             vwap = (tp * vol).cumsum() / cum_vol
             ax.plot(x_vals, vwap.values, color="#0284c7", linewidth=1.6, label="VWAP")
@@ -1596,7 +1621,7 @@ def _chart(ticker: str, df: pd.DataFrame, title: str, date_fmt: str = "%d %b",
                 va="center", ha="left"
             )
 
-            # 2) Anchored VWAP من أدنى قاع للموجة الصاعدة (هل الموجة الصاعدة تحتفظ بقوتها؟)
+            # 2) Anchored VWAP من أدنى قاع للموجة الصاعدة
             anchor_pos = int(data["Low"].values.argmin())
             avwap_series = pd.Series(float("nan"), index=data.index)
             sub_vol = vol.iloc[anchor_pos:]
@@ -1662,7 +1687,6 @@ def _chart(ticker: str, df: pd.DataFrame, title: str, date_fmt: str = "%d %b",
 
 def _extract_catalysts_free(tk, ticker: str, info: dict, sec_details: dict,
                             raw_news: list, recent_split: Optional[dict]) -> str:
-    """استخراج المحفزات الحالية والمستقبلية تلقائياً بدون الحاجة لمفتاح API."""
     current_cats = []
     future_cats = []
 
@@ -1932,34 +1956,35 @@ def send_report(ticker: str):
 
         _send_long(sections)
 
-        # إرسال 3 شارتات مستقلة: اليومي، الساعتين، الأسبوعي
-        charts_to_send = [
-            (daily, f"{ticker} - Daily (6M)", "%d %b", 126, plan, f"📈 {ticker} · الشارت اليومي ومناطق العرض والطلب و VWAP", True),
-        ]
-        if len(two_hour) >= 10:
-            charts_to_send.append(
-                (two_hour, f"{ticker} - 2H", "%d %b %H:%M", 100, None, f"⏱️ {ticker} · شارت الساعتين (2H) ومناطق العرض والطلب", False)
-            )
-        if len(weekly) >= 10:
-            charts_to_send.append(
-                (weekly, f"{ticker} - Weekly (2Y)", "%b %y", 104, None, f"🗓️ {ticker} · الشارت الأسبوعي (Weekly) ومناطق العرض والطلب و VWAP", True)
-            )
-
-        for df_chart, chart_title, dt_fmt, limit_bars, custom_plan, caption_txt, use_full_supply in charts_to_send:
-            try:
-                img_bytes = _chart(
-                    ticker, df_chart, chart_title,
-                    date_fmt=dt_fmt, bars_limit=limit_bars,
-                    plan=custom_plan, full_supply=use_full_supply
+        if HAS_MATPLOTLIB:
+            charts_to_send = [
+                (daily, f"{ticker} - Daily (6M)", "%d %b", 126, plan, f"📈 {ticker} · الشارت اليومي ومناطق العرض والطلب و VWAP", True),
+            ]
+            if two_hour is not None and len(two_hour) >= 10:
+                charts_to_send.append(
+                    (two_hour, f"{ticker} - 2H", "%d %b %H:%M", 100, None, f"⏱️ {ticker} · شارت الساعتين (2H) ومناطق العرض والطلب", False)
                 )
-                net.post(
-                    f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
-                    data={"chat_id": CHAT_ID, "caption": caption_txt},
-                    files={"photo": ("chart.png", img_bytes, "image/png")},
-                    timeout=30,
-                ).raise_for_status()
-            except Exception as exc:
-                print(f"⚠️ شارت {chart_title}: {type(exc).__name__}")
+            if len(weekly) >= 10:
+                charts_to_send.append(
+                    (weekly, f"{ticker} - Weekly (2Y)", "%b %y", 104, None, f"🗓️ {ticker} · الشارت الأسبوعي (Weekly) ومناطق العرض والطلب و VWAP", True)
+                )
+
+            for df_chart, chart_title, dt_fmt, limit_bars, custom_plan, caption_txt, use_full_supply in charts_to_send:
+                try:
+                    img_bytes = _chart(
+                        ticker, df_chart, chart_title,
+                        date_fmt=dt_fmt, bars_limit=limit_bars,
+                        plan=custom_plan, full_supply=use_full_supply
+                    )
+                    if img_bytes:
+                        net.post(
+                            f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
+                            data={"chat_id": CHAT_ID, "caption": caption_txt},
+                            files={"photo": ("chart.png", img_bytes, "image/png")},
+                            timeout=30,
+                        ).raise_for_status()
+                except Exception as exc:
+                    print(f"⚠️ شارت {chart_title}: {type(exc).__name__}")
 
     except Exception as exc:
         print(f"⚠️ تقرير {ticker}: {exc}")
@@ -2003,7 +2028,6 @@ def check_commands():
 
 
 def tick_commands():
-    """فحص الأوامر بشكل دوري (حتى أثناء الانتظار أو إغلاق السوق)."""
     global _last_tick, _busy
     if _busy or time.time() - _last_tick < FAST_POLL_SECONDS:
         return
