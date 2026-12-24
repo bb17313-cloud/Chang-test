@@ -3,10 +3,10 @@
 رادار الأسهم الأمريكي المتكامل (ملف واحد - main.py):
 1) رادار التداول الحركي (Finviz Top Gainers / New High / Most Active / Unusual Volume)
 2) بطاقات التنبيه الفورية + ملخص الجلسة + تقرير الإحصائيات المصور عند الإغلاق
-3) عند إرسال رمز سهم في تلغرام (24/7) → تقرير شامل كامل + 3 شارتات مستقلة:
+3) عند إرسال رمز سهم في تلغرام (24/7) → تقرير شامل كامل (مع إشارات الإيشيموكو) + 3 شارتات مستقلة:
    - الساعتين (2H): مناطق العرض والطلب + VWAP اليومي (Daily-Reset) + Anchored VWAP
-   - اليومي (Daily): مناطق العرض والطلب مكتملة + Anchored VWAP من قاع الموجة + مستوى VWAP اليومي
-   - الأسبوعي (Weekly): مناطق العرض والطلب مكتملة بدون تشويش VWAP
+   - اليومي (Daily): مناطق العرض والطلب مكتملة + Anchored VWAP + مثلثات الدخول/الخروج (إيشيموكو)
+   - الأسبوعي (Weekly): مناطق العرض والطلب مكتملة + مثلثات الدخول/الخروج (إيشيموكو)
 """
 import html
 import io
@@ -52,9 +52,11 @@ matplotlib = _ensure_package("matplotlib")
 if matplotlib is not None:
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
     HAS_MATPLOTLIB = True
 else:
     plt = None
+    Line2D = None
     HAS_MATPLOTLIB = False
 
 try:
@@ -1338,6 +1340,100 @@ def _fmt_p_report(val):
     return f"${val:.4f}" if val < 1 else f"${val:.2f}"
 
 
+def calculate_ichimoku_signals(df_in, live_price: float, bars_limit: int = 126):
+    """
+    حساب مؤشر الإيشيموكو برمجياً (بدون رسم خطوطه أو السحابة) واستخراج:
+    1) ملخص الحالة اللحظية (4 شروط + وقف الكيجن).
+    2) مؤشرات مثلثات الدخول (▲ أخضر) والخروج (▼ أحمر) مطابقة لفهرس آخر bars_limit شمعة.
+    """
+    if pd is None or df_in is None or len(df_in) < 60:
+        return None
+
+    df = df_in.copy().reset_index(drop=True)
+    df.iloc[-1, df.columns.get_loc("Close")] = live_price
+    df.iloc[-1, df.columns.get_loc("High")] = max(float(df["High"].iloc[-1]), live_price)
+    df.iloc[-1, df.columns.get_loc("Low")] = min(float(df["Low"].iloc[-1]), live_price)
+
+    high_9 = df["High"].rolling(window=9).max()
+    low_9 = df["Low"].rolling(window=9).min()
+    tenkan = (high_9 + low_9) / 2.0
+
+    high_26 = df["High"].rolling(window=26).max()
+    low_26 = df["Low"].rolling(window=26).min()
+    kijun = (high_26 + low_26) / 2.0
+
+    high_52 = df["High"].rolling(window=52).max()
+    low_52 = df["Low"].rolling(window=52).min()
+
+    span_a_current = ((tenkan + kijun) / 2.0).shift(26)
+    span_b_current = ((high_52 + low_52) / 2.0).shift(26)
+
+    future_span_a = float((tenkan.iloc[-1] + kijun.iloc[-1]) / 2.0)
+    future_span_b = float((high_52.iloc[-1] + low_52.iloc[-1]) / 2.0)
+    future_cloud_green = future_span_a > future_span_b
+
+    c_now = float(df["Close"].iloc[-1])
+    t_now = float(tenkan.iloc[-1])
+    k_now = float(kijun.iloc[-1])
+    sa_now = float(span_a_current.iloc[-1]) if not pd.isna(span_a_current.iloc[-1]) else c_now
+    sb_now = float(span_b_current.iloc[-1]) if not pd.isna(span_b_current.iloc[-1]) else c_now
+    cloud_top = max(sa_now, sb_now)
+    cloud_bot = min(sa_now, sb_now)
+
+    above_cloud = c_now > cloud_top
+    below_cloud = c_now < cloud_bot
+    inside_cloud = not above_cloud and not below_cloud
+    tk_bull = t_now > k_now
+    close_26_ago = float(df["Close"].iloc[-27]) if len(df) >= 27 else c_now
+    chikou_bull = c_now > close_26_ago
+
+    score = sum([above_cloud, tk_bull, chikou_bull, future_cloud_green])
+
+    if inside_cloud:
+        verdict = "داخل السحابة (حيرة) ⚖️"
+    elif score == 4:
+        verdict = "إشارة شراء قوية 🟢"
+    elif score == 3:
+        verdict = "إيجابي / مرشح للصعود 🟡"
+    elif score == 2:
+        verdict = "حيادي / تذبذب ⚖️"
+    else:
+        verdict = "سلبي / اتجاه هابط 🔴"
+
+    cloud_txt = "فوق السحابة (صاعد)" if above_cloud else ("تحت السحابة (هابط)" if below_cloud else "داخل السحابة (حيرة)")
+
+    buy_cross = (tenkan > kijun) & (tenkan.shift(1) <= kijun.shift(1))
+    sell_cross = (tenkan < kijun) & (tenkan.shift(1) >= kijun.shift(1))
+
+    buy_tail = buy_cross.tail(bars_limit).reset_index(drop=True)
+    sell_tail = sell_cross.tail(bars_limit).reset_index(drop=True)
+
+    return {
+        "score": score,
+        "verdict": verdict,
+        "cloud_txt": cloud_txt,
+        "future_green": future_cloud_green,
+        "tk_bull": tk_bull,
+        "chikou_bull": chikou_bull,
+        "kijun_sl": round(k_now, 4),
+        "buy_indices": [int(i) for i, val in enumerate(buy_tail) if bool(val)],
+        "sell_indices": [int(i) for i, val in enumerate(sell_tail) if bool(val)],
+    }
+
+
+def _format_ichimoku_line(label: str, ich: Optional[dict]) -> str:
+    if not ich:
+        return f"• <b>{label}:</b> بيانات غير كافية"
+    f_cloud = "خضراء 🟢" if ich["future_green"] else "حمراء 🔴"
+    tk_icon = "✅" if ich["tk_bull"] else "❌"
+    ch_icon = "✅" if ich["chikou_bull"] else "❌"
+    return (
+        f"• <b>{label}:</b> {html.escape(ich['verdict'])} (<code>{ich['score']}/4</code>)\n"
+        f"  ├ السحابة: {html.escape(ich['cloud_txt'])} | القادمة: {f_cloud}\n"
+        f"  ├ التقاطع: {tk_icon} | التشيكو: {ch_icon} | وقف الكيجن: <code>{_fmt_p_report(ich['kijun_sl'])}</code>"
+    )
+
+
 def _zones(df, price, supply_limit: int = 2):
     if df is None or len(df) < 10:
         return [], [], price * 0.03
@@ -1553,7 +1649,6 @@ def _news_arabic(tk, daily, ticker):
 
 
 def _build_two_hour_df(hourly):
-    """تجميع شموع الساعة إلى شموع ساعتين (2H)."""
     if hourly is None or hourly.empty:
         return None
     df = hourly.dropna(subset=["Open", "High", "Low", "Close"]).copy()
@@ -1574,17 +1669,13 @@ def _build_two_hour_df(hourly):
 def _chart(ticker: str, df, title: str, date_fmt: str = "%d %b",
            bars_limit: int = 126, plan: Optional[dict] = None,
            full_supply: bool = False, vwap_mode: str = "none",
-           session_vwap: Optional[float] = None) -> Optional[bytes]:
-    """
-    vwap_mode:
-      - "intraday": VWAP اليومي المتجدد مع كل جلسة (Daily-Reset) + Anchored VWAP من قاع الموجة (مناسب لشارت الساعتين 2H)
-      - "daily": Anchored VWAP من قاع الموجة الصاعدة + خط مستوى VWAP الجلسة اليومي الحالي (مناسب للشارت اليومي)
-      - "none": بدون VWAP (مناسب للشارت الأسبوعي)
-    """
+           session_vwap: Optional[float] = None,
+           ichimoku: Optional[dict] = None) -> Optional[bytes]:
     if not HAS_MATPLOTLIB or df is None or len(df) == 0:
         return None
 
     data = df.tail(bars_limit)
+    n = len(data)
     price_now = float(data["Close"].iloc[-1])
 
     if full_supply:
@@ -1611,13 +1702,31 @@ def _chart(ticker: str, df, title: str, date_fmt: str = "%d %b",
         ax.vlines(x, min(r["Open"], r["Close"]), max(r["Open"], r["Close"]),
                   color=color, linewidth=4)
 
+    # 🔺 مثلثات الدخول والخروج فقط (بدون رسم سحابة أو خطوط الإيشيموكو)
+    if ichimoku:
+        offset = (atr if atr and atr > 0 else price_now * 0.03) * 0.35
+        buy_x = [i for i in ichimoku.get("buy_indices", []) if 0 <= i < n]
+        buy_y = [float(data["Low"].iloc[i]) - offset for i in buy_x]
+        if buy_x:
+            ax.scatter(
+                buy_x, buy_y, marker="^", s=75, color="#16a34a",
+                edgecolor="#ffffff", linewidth=0.6, zorder=6, label="Entry (Buy)"
+            )
+
+        sell_x = [i for i in ichimoku.get("sell_indices", []) if 0 <= i < n]
+        sell_y = [float(data["High"].iloc[i]) + offset for i in sell_x]
+        if sell_x:
+            ax.scatter(
+                sell_x, sell_y, marker="v", s=75, color="#dc2626",
+                edgecolor="#ffffff", linewidth=0.6, zorder=6, label="Exit (Sell)"
+            )
+
     if pd is not None and "Volume" in data.columns and vwap_mode in ("intraday", "daily"):
         vol = data["Volume"].fillna(0).astype(float)
         if vol.sum() > 0:
             tp = (data["High"] + data["Low"] + data["Close"]) / 3.0
             x_vals = list(range(len(data)))
 
-            # 1) في شارت الساعتين (2H): رسم الـ VWAP اليومي المتجدد مع كل جلسة (مثل TradingView)
             if vwap_mode == "intraday":
                 try:
                     ny_dates = data.index.tz_convert("America/New_York").date
@@ -1641,7 +1750,6 @@ def _chart(ticker: str, df, title: str, date_fmt: str = "%d %b",
                         va="center", ha="left"
                     )
 
-            # 2) في الشارت اليومي (Daily): خط مستوى VWAP الجلسة اليومي الحالي (إن توفر)
             if vwap_mode == "daily" and session_vwap is not None and session_vwap > 0:
                 ax.axhline(
                     session_vwap, color="#0284c7", linestyle=":", linewidth=1.5,
@@ -1654,7 +1762,6 @@ def _chart(ticker: str, df, title: str, date_fmt: str = "%d %b",
                     va="center", ha="left"
                 )
 
-            # 3) Anchored VWAP من أدنى قاع واضح / بداية الموجة الصاعدة (لليومي والساعتين)
             anchor_pos = int(data["Low"].values.argmin())
             avwap_series = pd.Series(float("nan"), index=data.index)
             sub_vol = vol.iloc[anchor_pos:]
@@ -1712,7 +1819,7 @@ def _chart(ticker: str, df, title: str, date_fmt: str = "%d %b",
     ax.set_xticks(range(0, len(data), step))
     ax.set_xticklabels([d.strftime(date_fmt) for d in data.index[::step]])
     ax.set_title(title)
-    if demand or supply or plan:
+    if demand or supply or plan or ichimoku:
         ax.legend(loc="upper left")
     buffer = io.BytesIO()
     fig.savefig(buffer, format="png", bbox_inches="tight")
@@ -1869,6 +1976,10 @@ def send_report(ticker: str):
         today = datetime.now(pytz.timezone("America/New_York")).date()
         prev = float(close.iloc[-2] if daily.index[-1].date() == today else close.iloc[-1])
 
+        # حساب إشارات الإيشيموكو لليومي والأسبوعي (مثلثات الدخول/الخروج + الملخص النصي)
+        ich_daily = calculate_ichimoku_signals(daily, price, bars_limit=126)
+        ich_weekly = calculate_ichimoku_signals(weekly, price, bars_limit=104)
+
         try:
             info = tk.info or {}
         except Exception:
@@ -1942,6 +2053,12 @@ def send_report(ticker: str):
             f"دموي <code>{_fmt_p_report(plan['stop_3'])}</code>",
         ])
 
+        sections.extend([
+            "\n☁️ <b>إشارات الإيشيموكو (Ichimoku):</b>",
+            _format_ichimoku_line("اليومي (1D)", ich_daily),
+            _format_ichimoku_line("الأسبوعي (1W)", ich_weekly),
+        ])
+
         fmt_z = lambda z: " | ".join(f"{_fmt_p_report(a)}-{_fmt_p_report(b)}" for a, b in z) or "لا توجد"
         sections.extend([
             "\n🧭 <b>مناطق السيولة وسلوك السعر:</b>",
@@ -2001,30 +2118,31 @@ def send_report(ticker: str):
             charts_to_send = [
                 (
                     daily, f"{ticker} - Daily (6M)", "%d %b", 126, plan,
-                    f"📈 {ticker} · الشارت اليومي ومناطق العرض والطلب و Anchored VWAP",
-                    True, "daily"
+                    f"📈 {ticker} · الشارت اليومي ومناطق العرض والطلب و Anchored VWAP وإشارات الدخول/الخروج",
+                    True, "daily", ich_daily
                 ),
             ]
             if two_hour is not None and len(two_hour) >= 10:
                 charts_to_send.append((
                     two_hour, f"{ticker} - 2H", "%d %b %H:%M", 100, None,
                     f"⏱️ {ticker} · شارت الساعتين (2H) و VWAP اليومي و Anchored VWAP",
-                    False, "intraday"
+                    False, "intraday", None
                 ))
             if len(weekly) >= 10:
                 charts_to_send.append((
                     weekly, f"{ticker} - Weekly (2Y)", "%b %y", 104, None,
-                    f"🗓️ {ticker} · الشارت الأسبوعي (Weekly) ومناطق العرض والطلب",
-                    True, "none"
+                    f"🗓️ {ticker} · الشارت الأسبوعي (Weekly) ومناطق العرض والطلب وإشارات الدخول/الخروج",
+                    True, "none", ich_weekly
                 ))
 
-            for df_chart, chart_title, dt_fmt, limit_bars, custom_plan, caption_txt, use_full_supply, v_mode in charts_to_send:
+            for df_chart, chart_title, dt_fmt, limit_bars, custom_plan, caption_txt, use_full_supply, v_mode, ich_obj in charts_to_send:
                 try:
                     img_bytes = _chart(
                         ticker, df_chart, chart_title,
                         date_fmt=dt_fmt, bars_limit=limit_bars,
                         plan=custom_plan, full_supply=use_full_supply,
-                        vwap_mode=v_mode, session_vwap=session_vwap_val
+                        vwap_mode=v_mode, session_vwap=session_vwap_val,
+                        ichimoku=ich_obj
                     )
                     if img_bytes:
                         net.post(
