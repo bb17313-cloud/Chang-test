@@ -3,10 +3,10 @@
 رادار الأسهم الأمريكي المتكامل (ملف واحد - main.py):
 1) رادار التداول الحركي (Finviz Top Gainers / New High / Most Active / Unusual Volume)
 2) بطاقات التنبيه الفورية + ملخص الجلسة + تقرير الإحصائيات المصور عند الإغلاق
-3) عند إرسال رمز سهم في تلغرام (24/7) → تقرير شامل كامل (مع إشارات الإيشيموكو) + 3 شارتات مستقلة:
+3) عند إرسال رمز سهم في تلغرام (24/7) → تقرير شامل كامل (مع قرار الإيشيموكو 4/4) + 3 شارتات مستقلة:
    - الساعتين (2H): مناطق العرض والطلب + VWAP اليومي (Daily-Reset) + Anchored VWAP
-   - اليومي (Daily): مناطق العرض والطلب مكتملة + Anchored VWAP + مثلثات الدخول/الخروج (إيشيموكو)
-   - الأسبوعي (Weekly): مناطق العرض والطلب مكتملة + مثلثات الدخول/الخروج (إيشيموكو)
+   - اليومي (Daily): مناطق العرض والطلب مكتملة + Anchored VWAP + آخر مثلث دخول مؤكد (4/4)
+   - الأسبوعي (Weekly): مناطق العرض والطلب مكتملة + آخر مثلث دخول مؤكد (4/4)
 """
 import html
 import io
@@ -52,11 +52,9 @@ matplotlib = _ensure_package("matplotlib")
 if matplotlib is not None:
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from matplotlib.lines import Line2D
     HAS_MATPLOTLIB = True
 else:
     plt = None
-    Line2D = None
     HAS_MATPLOTLIB = False
 
 try:
@@ -1342,9 +1340,9 @@ def _fmt_p_report(val):
 
 def calculate_ichimoku_signals(df_in, live_price: float, bars_limit: int = 126):
     """
-    حساب مؤشر الإيشيموكو برمجياً (بدون رسم خطوطه أو السحابة) واستخراج:
-    1) ملخص الحالة اللحظية (4 شروط + وقف الكيجن).
-    2) مؤشرات مثلثات الدخول (▲ أخضر) والخروج (▼ أحمر) مطابقة لفهرس آخر bars_limit شمعة.
+    حساب مؤشر الإيشيموكو بفلترة صارمة (4/4):
+    1) يعيد قراراً نصياً واحداً واضحاً: إشارة شراء مؤكدة / انتظر داخل السحابة / سلبي.
+    2) يستخرج آخر مثلث دخول أخضر مؤكد فقط (بشروط السحابة الأربعة كاملة).
     """
     if pd is None or df_in is None or len(df_in) < 60:
         return None
@@ -1365,72 +1363,59 @@ def calculate_ichimoku_signals(df_in, live_price: float, bars_limit: int = 126):
     high_52 = df["High"].rolling(window=52).max()
     low_52 = df["Low"].rolling(window=52).min()
 
+    # السحابة الحالية (المزاحة 26 شمعة من الماضي)
     span_a_current = ((tenkan + kijun) / 2.0).shift(26)
     span_b_current = ((high_52 + low_52) / 2.0).shift(26)
 
-    future_span_a = float((tenkan.iloc[-1] + kijun.iloc[-1]) / 2.0)
-    future_span_b = float((high_52.iloc[-1] + low_52.iloc[-1]) / 2.0)
-    future_cloud_green = future_span_a > future_span_b
+    # السحابة المستقبلية (لون السحابة القادمة)
+    future_span_a = (tenkan + kijun) / 2.0
+    future_span_b = (high_52 + low_52) / 2.0
 
-    c_now = float(df["Close"].iloc[-1])
-    t_now = float(tenkan.iloc[-1])
+    # الشروط الأربعة لكل شمعة (لاكتشاف آخر إشارة شراء مؤكدة)
+    cloud_top = pd.concat([span_a_current, span_b_current], axis=1).max(axis=1)
+    cloud_bot = pd.concat([span_a_current, span_b_current], axis=1).min(axis=1)
+
+    above_cloud_s = df["Close"] > cloud_top
+    below_cloud_s = df["Close"] < cloud_bot
+    inside_cloud_s = (~above_cloud_s) & (~below_cloud_s)
+    tk_bull_s = tenkan > kijun
+    chikou_bull_s = df["Close"] > df["Close"].shift(26)
+    future_green_s = future_span_a > future_span_b
+
+    confirmed_buy_s = above_cloud_s & tk_bull_s & chikou_bull_s & future_green_s
+
+    # القرار اللحظي للشمعة الحالية
+    inside_now = bool(inside_cloud_s.iloc[-1])
+    confirmed_now = bool(confirmed_buy_s.iloc[-1])
     k_now = float(kijun.iloc[-1])
-    sa_now = float(span_a_current.iloc[-1]) if not pd.isna(span_a_current.iloc[-1]) else c_now
-    sb_now = float(span_b_current.iloc[-1]) if not pd.isna(span_b_current.iloc[-1]) else c_now
-    cloud_top = max(sa_now, sb_now)
-    cloud_bot = min(sa_now, sb_now)
 
-    above_cloud = c_now > cloud_top
-    below_cloud = c_now < cloud_bot
-    inside_cloud = not above_cloud and not below_cloud
-    tk_bull = t_now > k_now
-    close_26_ago = float(df["Close"].iloc[-27]) if len(df) >= 27 else c_now
-    chikou_bull = c_now > close_26_ago
-
-    score = sum([above_cloud, tk_bull, chikou_bull, future_cloud_green])
-
-    if inside_cloud:
-        verdict = "داخل السحابة (حيرة) ⚖️"
-    elif score == 4:
-        verdict = "إشارة شراء قوية 🟢"
-    elif score == 3:
-        verdict = "إيجابي / مرشح للصعود 🟡"
-    elif score == 2:
-        verdict = "حيادي / تذبذب ⚖️"
+    if confirmed_now:
+        verdict = "إشارة شراء مؤكدة 🟢"
+    elif inside_now:
+        verdict = "انتظر / داخل السحابة ⚖️"
     else:
-        verdict = "سلبي / اتجاه هابط 🔴"
+        verdict = "سلبي 🔴"
 
-    cloud_txt = "فوق السحابة (صاعد)" if above_cloud else ("تحت السحابة (هابط)" if below_cloud else "داخل السحابة (حيرة)")
+    # البحث عن آخر شمعة بدأت فيها إشارة الشراء المؤكدة (أول شمعة حققت 4/4 بعد أن كانت غير مكتملة)
+    entry_trigger = confirmed_buy_s & (~confirmed_buy_s.shift(1).fillna(False))
+    trigger_tail = entry_trigger.tail(bars_limit).reset_index(drop=True)
+    trigger_positions = [int(i) for i, val in enumerate(trigger_tail) if bool(val)]
 
-    buy_cross = (tenkan > kijun) & (tenkan.shift(1) <= kijun.shift(1))
-    sell_cross = (tenkan < kijun) & (tenkan.shift(1) >= kijun.shift(1))
-
-    buy_tail = buy_cross.tail(bars_limit).reset_index(drop=True)
-    sell_tail = sell_cross.tail(bars_limit).reset_index(drop=True)
+    last_buy_index = trigger_positions[-1] if trigger_positions else None
 
     return {
-        "score": score,
         "verdict": verdict,
-        "cloud_txt": cloud_txt,
-        "future_green": future_cloud_green,
-        "tk_bull": tk_bull,
-        "chikou_bull": chikou_bull,
         "kijun_sl": round(k_now, 4),
-        "buy_indices": [int(i) for i, val in enumerate(buy_tail) if bool(val)],
-        "sell_indices": [int(i) for i, val in enumerate(sell_tail) if bool(val)],
+        "last_buy_index": last_buy_index,
     }
 
 
 def _format_ichimoku_line(label: str, ich: Optional[dict]) -> str:
     if not ich:
         return f"• <b>{label}:</b> بيانات غير كافية"
-    f_cloud = "خضراء 🟢" if ich["future_green"] else "حمراء 🔴"
-    tk_icon = "✅" if ich["tk_bull"] else "❌"
-    ch_icon = "✅" if ich["chikou_bull"] else "❌"
     return (
-        f"• <b>{label}:</b> {html.escape(ich['verdict'])} (<code>{ich['score']}/4</code>)\n"
-        f"  ├ السحابة: {html.escape(ich['cloud_txt'])} | القادمة: {f_cloud}\n"
-        f"  ├ التقاطع: {tk_icon} | التشيكو: {ch_icon} | وقف الكيجن: <code>{_fmt_p_report(ich['kijun_sl'])}</code>"
+        f"• <b>{label}:</b> {html.escape(ich['verdict'])} "
+        f"| وقف الكيجن: <code>{_fmt_p_report(ich['kijun_sl'])}</code>"
     )
 
 
@@ -1702,23 +1687,15 @@ def _chart(ticker: str, df, title: str, date_fmt: str = "%d %b",
         ax.vlines(x, min(r["Open"], r["Close"]), max(r["Open"], r["Close"]),
                   color=color, linewidth=4)
 
-    # 🔺 مثلثات الدخول والخروج فقط (بدون رسم سحابة أو خطوط الإيشيموكو)
-    if ichimoku:
-        offset = (atr if atr and atr > 0 else price_now * 0.03) * 0.35
-        buy_x = [i for i in ichimoku.get("buy_indices", []) if 0 <= i < n]
-        buy_y = [float(data["Low"].iloc[i]) - offset for i in buy_x]
-        if buy_x:
+    # 🔺 رسم آخر مثلث دخول أخضر مؤكد فقط (بشروط السحابة الأربعة كاملة)
+    if ichimoku and ichimoku.get("last_buy_index") is not None:
+        idx = ichimoku["last_buy_index"]
+        if 0 <= idx < n:
+            offset = (atr if atr and atr > 0 else price_now * 0.03) * 0.40
+            y_pos = float(data["Low"].iloc[idx]) - offset
             ax.scatter(
-                buy_x, buy_y, marker="^", s=75, color="#16a34a",
-                edgecolor="#ffffff", linewidth=0.6, zorder=6, label="Entry (Buy)"
-            )
-
-        sell_x = [i for i in ichimoku.get("sell_indices", []) if 0 <= i < n]
-        sell_y = [float(data["High"].iloc[i]) + offset for i in sell_x]
-        if sell_x:
-            ax.scatter(
-                sell_x, sell_y, marker="v", s=75, color="#dc2626",
-                edgecolor="#ffffff", linewidth=0.6, zorder=6, label="Exit (Sell)"
+                [idx], [y_pos], marker="^", s=95, color="#16a34a",
+                edgecolor="#ffffff", linewidth=0.8, zorder=6, label="Confirmed Entry (4/4)"
             )
 
     if pd is not None and "Volume" in data.columns and vwap_mode in ("intraday", "daily"):
@@ -1976,7 +1953,7 @@ def send_report(ticker: str):
         today = datetime.now(pytz.timezone("America/New_York")).date()
         prev = float(close.iloc[-2] if daily.index[-1].date() == today else close.iloc[-1])
 
-        # حساب إشارات الإيشيموكو لليومي والأسبوعي (مثلثات الدخول/الخروج + الملخص النصي)
+        # حساب قرار الإيشيموكو الصارم (4/4) لليومي والأسبوعي
         ich_daily = calculate_ichimoku_signals(daily, price, bars_limit=126)
         ich_weekly = calculate_ichimoku_signals(weekly, price, bars_limit=104)
 
@@ -2118,7 +2095,7 @@ def send_report(ticker: str):
             charts_to_send = [
                 (
                     daily, f"{ticker} - Daily (6M)", "%d %b", 126, plan,
-                    f"📈 {ticker} · الشارت اليومي ومناطق العرض والطلب و Anchored VWAP وإشارات الدخول/الخروج",
+                    f"📈 {ticker} · الشارت اليومي ومناطق العرض والطلب و Anchored VWAP",
                     True, "daily", ich_daily
                 ),
             ]
@@ -2131,7 +2108,7 @@ def send_report(ticker: str):
             if len(weekly) >= 10:
                 charts_to_send.append((
                     weekly, f"{ticker} - Weekly (2Y)", "%b %y", 104, None,
-                    f"🗓️ {ticker} · الشارت الأسبوعي (Weekly) ومناطق العرض والطلب وإشارات الدخول/الخروج",
+                    f"🗓️ {ticker} · الشارت الأسبوعي (Weekly) ومناطق العرض والطلب",
                     True, "none", ich_weekly
                 ))
 
