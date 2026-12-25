@@ -23,6 +23,14 @@ on:
           - "PRE_MARKET"
           - "REGULAR"
           - "AFTER_HOURS"
+      script_to_run:
+        description: "اختر السكربت المطلوب تشغيله"
+        required: false
+        type: choice
+        default: "main.py"
+        options:
+          - "main.py"
+          - "telegram_radar_bot.py"
 
 concurrency:
   group: stock-radar
@@ -121,7 +129,7 @@ jobs:
         if: steps.market_check.outputs.should_run == 'true'
         run: |
           python -m pip install --upgrade pip
-          pip install requests pytz yfinance deep-translator pillow
+          pip install requests urllib3 pytz yfinance deep-translator pillow
 
       - name: Run Radar Script
         if: steps.market_check.outputs.should_run == 'true'
@@ -140,4 +148,6 @@ jobs:
           RADAR_MAX_RUN_SECONDS: ${{ steps.market_check.outputs.max_run || '3600' }}
           RADAR_CYCLE_BUFFER: "20"
         run: |
-          python main.py
+          SCRIPT="${{ inputs.script_to_run || 'main.py' }}"
+          echo "Running $SCRIPT ..."
+          python "$SCRIPT"
