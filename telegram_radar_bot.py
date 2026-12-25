@@ -32,6 +32,9 @@ except ImportError:
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 CHAT_ID = os.getenv("CHAT_ID")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+
 if not BOT_TOKEN:
     raise ValueError("يرجى ضبط متغير BOT_TOKEN أولاً.")
 
@@ -99,7 +102,6 @@ def translate_ar(text):
     if not text or text == "لا يوجد خبر حديث":
         return "لا يوجد خبر حديث"
 
-    # المحاولة 1: deep-translator
     if HAS_TRANSLATOR and GoogleTranslator is not None:
         for _ in range(2):
             try:
@@ -109,7 +111,6 @@ def translate_ar(text):
             except Exception:
                 time.sleep(0.3)
 
-    # المحاولة 2: ترجمة Google المباشرة كخطة بديلة
     try:
         url = "https://translate.googleapis.com/translate_a/single"
         params = {"client": "gtx", "sl": "auto", "tl": "ar", "dt": "t", "q": text}
@@ -237,14 +238,13 @@ def fetch_yahoo_fallback(signal, limit=12):
 def fetch_finviz(signal, limit=12):
     now = time.time()
     cached = _signal_cache.get(signal)
-    if cached and (now - cached[0]) < 180:  # كاش لمدة 3 دقائق
+    if cached and (now - cached[0]) < 180:
         return cached[1], cached[2]
 
     url = f"https://finviz.com/screener.ashx?v=111&s={signal}"
     html_text = None
     source_name = "Finviz"
 
-    # المحاولة 1: Finviz عبر cloudscraper
     try:
         client = _scraper if _scraper else requests
         res = client.get(url, headers=FINVIZ_HEADERS, timeout=15)
@@ -284,7 +284,6 @@ def fetch_finviz(signal, limit=12):
             if len(stocks) >= limit:
                 break
 
-    # المحاولة 2 (بديل احتياطي فقط إذا رفض Finviz): Yahoo Finance Screener
     if not stocks:
         stocks = fetch_yahoo_fallback(signal, limit=limit)
         source_name = "Yahoo (بديل مؤقت)"
@@ -390,6 +389,188 @@ def fetch_sec(ticker):
     out = (summary, cik or ticker)
     _sec_cache[ticker] = (now, out)
     return out
+
+
+# --- محرك التقييم الرقمي للـ 5 عوامل (0-100) + تحليل Gemini ---
+def compute_rsi(series, period=14):
+    delta = series.diff()
+    gain = delta.clip(lower=0).rolling(period).mean()
+    loss = (-delta.clip(upper=0)).rolling(period).mean()
+    rs = gain / loss.replace(0, 1e-9)
+    return 100 - (100 / (1 + rs))
+
+
+def compute_5factor_score(ticker):
+    tk = yf.Ticker(ticker)
+    df_d = tk.history(period="6mo", interval="1d")
+    if df_d is None or len(df_d) < 30:
+        return None
+
+    df_d["EMA20"] = df_d["Close"].ewm(span=20, adjust=False).mean()
+    df_d["EMA50"] = df_d["Close"].ewm(span=50, adjust=False).mean()
+    df_d["RSI"] = compute_rsi(df_d["Close"], 14)
+
+    last = df_d.iloc[-1]
+    close = float(last["Close"])
+    ema20 = float(last["EMA20"])
+    ema50 = float(last["EMA50"])
+    rsi = float(last["RSI"]) if str(last["RSI"]) != "nan" else 50.0
+    vol = float(last["Volume"])
+    avg_vol = float(df_d["Volume"].tail(20).mean()) or 1.0
+    vol_ratio = vol / avg_vol
+
+    # 1. الاتجاه (25 نقطة)
+    buy_trend = (15 if close > ema20 else 0) + (10 if ema20 > ema50 else 0)
+    sell_trend = (15 if close < ema20 else 0) + (10 if ema20 < ema50 else 0)
+
+    # 2. الزخم - RSI (20 نقطة)
+    if 52 <= rsi <= 72:
+        buy_mom, sell_mom = 20, 0
+    elif rsi > 72:
+        buy_mom, sell_mom = 10, 10  # تشبع شرائي
+    elif 28 <= rsi <= 48:
+        buy_mom, sell_mom = 0, 20
+    else:
+        buy_mom, sell_mom = 10, 10
+
+    # 3. القوة - الموقع داخل نطاق آخر 20 شمعة (20 نقطة)
+    hi20 = float(df_d["High"].tail(20).max())
+    lo20 = float(df_d["Low"].tail(20).min())
+    rng = max(hi20 - lo20, 1e-6)
+    pos = (close - lo20) / rng
+    buy_str = int(round(pos * 20))
+    sell_str = 20 - buy_str
+
+    # 4. حجم التداول (15 نقطة)
+    is_green = close >= float(last["Open"])
+    vol_pts = min(15, int(vol_ratio * 10))
+    buy_vol = vol_pts if is_green else 0
+    sell_vol = vol_pts if not is_green else 0
+
+    # 5. الإطار الزمني الأصغر 15 دقيقة (20 نقطة)
+    buy_ltf, sell_ltf = 10, 10
+    try:
+        df_15 = tk.history(period="5d", interval="15m")
+        if df_15 is not None and len(df_15) >= 20:
+            ema15 = float(df_15["Close"].ewm(span=20, adjust=False).mean().iloc[-1])
+            c15 = float(df_15["Close"].iloc[-1])
+            if c15 >= ema15:
+                buy_ltf, sell_ltf = 20, 0
+            else:
+                buy_ltf, sell_ltf = 0, 20
+    except Exception:
+        pass
+
+    buy_score = buy_trend + buy_mom + buy_str + buy_vol + buy_ltf
+    sell_score = sell_trend + sell_mom + sell_str + sell_vol + sell_ltf
+
+    # تحضير ملخص آخر 30 شمعة للذكاء الاصطناعي
+    tail30 = df_d.tail(30)
+    candles_text = []
+    for idx, row in tail30.iterrows():
+        d_str = idx.strftime("%Y-%m-%d")
+        candles_text.append(
+            f"{d_str}: O={row['Open']:.2f} H={row['High']:.2f} L={row['Low']:.2f} C={row['Close']:.2f} V={int(row['Volume'])}"
+        )
+
+    return {
+        "ticker": ticker,
+        "close": close,
+        "ema20": ema20,
+        "ema50": ema50,
+        "rsi": rsi,
+        "vol_ratio": vol_ratio,
+        "support": lo20,
+        "resistance": hi20,
+        "buy_score": buy_score,
+        "sell_score": sell_score,
+        "candles_30": "\n".join(candles_text),
+    }
+
+
+def ask_gemini_analysis(data):
+    if not GEMINI_API_KEY:
+        return (
+            "⚠️ لم يتم ضبط <code>GEMINI_API_KEY</code> في Secrets بعد.\n"
+            f"بناءً على التقييم الرقمي فقط:\n"
+            f"• <b>القرار المبدئي:</b> {'شراء' if data['buy_score'] >= 70 else ('بيع' if data['sell_score'] >= 70 else 'انتظار')}"
+        )
+
+    prompt = f"""أنت محلل فني كمي محترف للسوق الأمريكي. حلل السهم {data['ticker']} بناءً على البيانات الرقمية الخام التالية فقط (بدون أي توصية مالية مضمونة):
+- السعر الحالي: {data['close']:.2f}
+- EMA20: {data['ema20']:.2f} | EMA50: {data['ema50']:.2f}
+- RSI14: {data['rsi']:.1f}
+- نسبة الحجم إلى المتوسط: {data['vol_ratio']:.2f}x
+- الدعم (20 يوم): {data['support']:.2f} | المقاومة (20 يوم): {data['resistance']:.2f}
+- تقييم الشراء (0-100): {data['buy_score']}
+- تقييم البيع (0-100): {data['sell_score']}
+
+آخر 30 شمعة يومية:
+{data['candles_30']}
+
+أجب باللغة العربية وباختصار شديد ومنظم بالشكل التالي فقط:
+القرار: (شراء / بيع / انتظار)
+نقطة الدخول: ...
+وقف الخسارة: ...
+الأهداف: ...
+لماذا قد تفشل هذه الصفقة: (اذكر سببين واضحين من الأرقام)"""
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
+    payload = {"contents": [{"parts": [{"text": prompt}]}]}
+    try:
+        r = requests.post(url, json=payload, timeout=25)
+        if r.status_code == 200:
+            res_json = r.json()
+            text = res_json["candidates"][0]["content"]["parts"][0]["text"].strip()
+            return html.escape(text)
+        else:
+            print(f"⚠️ Gemini Error {r.status_code}: {r.text[:200]}", flush=True)
+            return f"⚠️ تعذر الاتصال بـ Gemini (رمز {r.status_code})."
+    except Exception as e:
+        print(f"⚠️ Gemini Exception: {e}", flush=True)
+        return "⚠️ انتهت مهلة الاتصال بـ Gemini، حاول مرة أخرى."
+
+
+def send_ai_decision(chat_id, ticker):
+    tg_post("sendMessage", {
+        "chat_id": chat_id,
+        "text": f"⏳ جاري تحليل <b>{html.escape(ticker)}</b> رقمياً عبر 5 عوامل + استشارة الذكاء الاصطناعي...",
+        "parse_mode": "HTML",
+    })
+    data = compute_5factor_score(ticker)
+    if not data:
+        tg_post("sendMessage", {
+            "chat_id": chat_id,
+            "text": f"⚠️ لا توجد بيانات كافية لتحليل <b>{html.escape(ticker)}</b>.",
+            "parse_mode": "HTML",
+        })
+        return
+
+    ai_text = ask_gemini_analysis(data)
+    buy_s = data["buy_score"]
+    sell_s = data["sell_score"]
+    badge = "🟢 إشارة قوية" if buy_s >= 70 else ("🔴 سلبية قوية" if sell_s >= 70 else "🟡 حياد / انتظار")
+
+    msg = (
+        f"🤖 <b>التحليل الكمي + AI لسهم {html.escape(ticker)}</b>\n"
+        f"الحالة: <b>{badge}</b>\n\n"
+        f"📊 <b>التقييم من 100 (5 عوامل):</b>\n"
+        f"• الشراء: <code>{buy_s}/100</code> | البيع: <code>{sell_s}/100</code>\n"
+        f"• السعر: <code>${data['close']:.2f}</code> | RSI: <code>{data['rsi']:.1f}</code>\n"
+        f"• الحجم/المتوسط: <code>{data['vol_ratio']:.2f}x</code>\n\n"
+        f"{ai_text}\n\n"
+        f"⚠️ <i>تحليل آلي رقمي فقط، ليست توصية شراء أو بيع.</i>"
+    )
+    kb = {
+        "inline_keyboard": [
+            [
+                {"text": "📊 الشارت اليومي", "callback_data": f"cht:{ticker}:1d"},
+                {"text": "15 دقيقة", "callback_data": f"cht:{ticker}:15m"},
+            ],
+            [{"text": "🔙 بطاقة السهم", "callback_data": f"stk:{ticker}:ta_topgainers"}],
+        ]
+    }
+    tg_post("sendMessage", {"chat_id": chat_id, "text": msg, "parse_mode": "HTML", "reply_markup": kb})
 
 
 # --- توليد الشارت التحليلي (شموع + دعم ومقاومة + تلوين خلفية) ---
@@ -570,7 +751,7 @@ def show_signal_list(chat_id, message_id, sig_code, edit=True):
         text = (
             f"<b>{titles.get(sig_code, sig_code)}</b>\n"
             f"📡 المصدر: <code>{source_name}</code> | ⏱️ التحديث: <code>{sa_time}</code>\n\n"
-            f"اضغط على أي سهم لعرض التفاصيل والشارت التحليلي:"
+            f"اضغط على أي سهم لعرض التفاصيل والشارت وتحليل AI:"
         )
         buttons, row = [], []
         for s in stocks:
@@ -614,11 +795,12 @@ def show_stock_card(chat_id, message_id, ticker, back_sig="ta_topgainers", edit=
         "\n".join(details_lines) + "\n\n"
         f"📰 <b>آخر خبر:</b>\n{html.escape(news)}\n\n"
         f"📄 <b>آخر إفصاحات SEC (قابلة للفتح):</b>\n{sec_summary}\n\n"
-        f"📊 <b>اختر فاصل الشارت التحليلي أدناه:</b>\n"
+        f"📊 <b>اختر فاصل الشارت أو تحليل الذكاء الاصطناعي أدناه:</b>\n"
         f"⚠️ <i>تحليل فني فقط، ليست توصية شراء أو بيع.</i>"
     )
     kb = {
         "inline_keyboard": [
+            [{"text": "🤖 تحليل AI + تقييم 100", "callback_data": f"ai:{ticker}"}],
             [
                 {"text": "15 دقيقة", "callback_data": f"cht:{ticker}:15m"},
                 {"text": "ساعتين", "callback_data": f"cht:{ticker}:2h"},
@@ -669,6 +851,7 @@ def send_chart_reply(chat_id, ticker, tf_key):
     )
     kb = {
         "inline_keyboard": [
+            [{"text": "🤖 تحليل AI + تقييم 100", "callback_data": f"ai:{ticker}"}],
             [
                 {"text": "15د", "callback_data": f"cht:{ticker}:15m"},
                 {"text": "ساعتين", "callback_data": f"cht:{ticker}:2h"},
@@ -682,13 +865,13 @@ def send_chart_reply(chat_id, ticker, tf_key):
 
 
 def run_bot():
-    print("🤖 جاري تشغيل بوت رادار الأسهم التفاعلي...", flush=True)
+    print("🤖 جاري تشغيل بوت رادار الأسهم التفاعلي + AI...", flush=True)
     tg_post("deleteWebhook", {"drop_pending_updates": False})
 
     if CHAT_ID:
         tg_post("sendMessage", {
             "chat_id": CHAT_ID,
-            "text": "🟢 <b>تم تشغيل بوت الرادار التفاعلي المحدّث بنجاح!</b>\nيمكنك اختيار إشارة أو كتابة رمز أي سهم مباشرة للبحث.",
+            "text": "🟢 <b>تم تشغيل بوت الرادار التفاعلي + محلل AI بنجاح!</b>\nيمكنك اختيار إشارة أو كتابة رمز أي سهم مباشرة.",
             "parse_mode": "HTML",
             "reply_markup": main_menu_keyboard(),
         })
@@ -715,7 +898,7 @@ def run_bot():
                     if txt in {"/start", "/radar", "رادار", "ابدأ"}:
                         tg_post("sendMessage", {
                             "chat_id": chat_id,
-                            "text": "🚀 <b>رادار الأسهم الذهبي التفاعلي</b>\n\nاختر إشارة من الأسفل، أو اكتب رمز أي سهم مباشرة (مثل: <code>NVDA</code>):",
+                            "text": "🚀 <b>رادار الأسهم الذهبي التفاعلي + AI</b>\n\nاختر إشارة من الأسفل، أو اكتب رمز أي سهم مباشرة (مثل: <code>NVDA</code>):",
                             "parse_mode": "HTML",
                             "reply_markup": main_menu_keyboard(),
                         })
@@ -738,7 +921,7 @@ def run_bot():
                         tg_post("editMessageText", {
                             "chat_id": chat_id,
                             "message_id": msg_id,
-                            "text": "🚀 <b>رادار الأسهم الذهبي التفاعلي</b>\n\nاختر الإشارة المطلوبة أو اكتب رمز سهم للبحث:",
+                            "text": "🚀 <b>رادار الأسهم الذهبي التفاعلي + AI</b>\n\nاختر الإشارة المطلوبة أو اكتب رمز سهم للبحث:",
                             "parse_mode": "HTML",
                             "reply_markup": main_menu_keyboard(),
                         })
@@ -757,6 +940,9 @@ def run_bot():
                     elif data.startswith("cht:"):
                         _, ticker, tf_key = data.split(":", 2)
                         send_chart_reply(chat_id, ticker, tf_key)
+                    elif data.startswith("ai:"):
+                        _, ticker = data.split(":", 1)
+                        send_ai_decision(chat_id, ticker)
         except Exception as e:
             print(f"⚠️ خطأ في حلقة البوت: {e}", flush=True)
             time.sleep(3)
