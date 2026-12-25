@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>رادار الأسهم الذهبي | Live</title>
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script type="text/javascript" src="https://s3.tradingview.com/tv.js"></script>
+  <style>
+    body { font-family: 'Cairo', sans-serif; background: #070709; color: #f5f5f5; }
+    .gold-border { border: 1px solid rgba(212, 175, 55, 0.35); }
+    .gold-text { color: #e5b84b; }
+    .gold-bg { background: linear-gradient(135deg, #c99a2e, #f1cf6d); color: #111; }
+    .card { background: #101015; border-radius: 14px; border: 1px solid rgba(212, 175, 55, 0.22); }
+    .active-row { background: rgba(212, 175, 55, 0.14) !important; border-right: 3px solid #e5b84b; }
+  </style>
+</head>
+<body class="min-h-screen p-3 md:p-5">
+
+  <!-- الهيدر -->
+  <header class="card p-4 mb-4 flex flex-col md:flex-row md:items-center md:justify-between gap-3 gold-border">
+    <div class="flex items-center gap-3">
+      <div class="w-11 h-11 rounded-xl gold-bg flex items-center justify-center font-extrabold text-xl">📈</div>
+      <div>
+        <h1 class="text-xl md:text-2xl font-extrabold gold-text">رادار الأسهم الذهبي · LIVE</h1>
+        <p class="text-xs text-gray-400">مرتبط مباشرة بـ Finviz و SEC وشارت TradingView التفاعلي</p>
+      </div>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-2">
+      <span id="sessionBadge" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-[#1b1b22] gold-text gold-border">جاري الاتصال...</span>
+      <span id="updatedBadge" class="px-3 py-1.5 rounded-lg text-xs text-gray-300 bg-[#1b1b22]">آخر تحديث: --</span>
+      <button id="refreshBtn" onclick="forceRefresh()" class="px-4 py-1.5 rounded-lg text-xs font-bold gold-bg hover:opacity-90 transition">
+        🔄 تحديث فوري
+      </button>
+    </div>
+  </header>
+
+  <!-- فلاتر الإشارات -->
+  <div class="flex flex-wrap gap-2 mb-4">
+    <button onclick="setFilter('ALL')" data-filter="ALL" class="filter-btn px-3 py-1.5 rounded-lg text-xs font-bold gold-bg">الكل (ALL)</button>
+    <button onclick="setFilter('Top Gainers')" data-filter="Top Gainers" class="filter-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-[#16161d] text-gray-300 gold-border">Top Gainers</button>
+    <button onclick="setFilter('New High')" data-filter="New High" class="filter-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-[#16161d] text-gray-300 gold-border">New High</button>
+    <button onclick="setFilter('Most Active')" data-filter="Most Active" class="filter-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-[#16161d] text-gray-300 gold-border">Most Active</button>
+    <button onclick="setFilter('Unusual Volume')" data-filter="Unusual Volume" class="filter-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-[#16161d] text-gray-300 gold-border">Unusual Volume</button>
+  </div>
+
+  <!-- الشبكة الرئيسية -->
+  <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+
+    <!-- جدول الأسهم الحية -->
+    <div class="lg:col-span-4 card p-3 flex flex-col max-h-[760px]">
+      <div class="flex justify-between items-center mb-3 px-1">
+        <h2 class="font-bold gold-text text-sm">📡 الأسهم المرصودة حياً</h2>
+        <span id="countBadge" class="text-xs text-gray-400">0 سهم</span>
+      </div>
+      <div class="overflow-y-auto flex-1">
+        <table class="w-full text-right text-xs">
+          <thead class="text-gray-400 border-b border-gray-800 sticky top-0 bg-[#101015]">
+            <tr>
+              <th class="py-2 px-1">السهم</th>
+              <th class="py-2 px-1">السعر</th>
+              <th class="py-2 px-1">التغيير</th>
+              <th class="py-2 px-1">الحجم النسبي</th>
+            </tr>
+          </thead>
+          <tbody id="stocksBody" class="divide-y divide-gray-800/60">
+            <tr><td colspan="4" class="text-center py-8 text-gray-400">جاري جلب الأسهم الحية من Finviz...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- الشارت والتفاصيل -->
+    <div class="lg:col-span-8 flex flex-col gap-4">
+
+      <!-- بطاقة حالة السهم -->
+      <div class="card p-4 grid grid-cols-2 md:grid-cols-4 gap-3 items-center">
+        <div>
+          <div class="text-xs text-gray-400">السهم المختار</div>
+          <div id="selTicker" class="text-2xl font-extrabold gold-text">--</div>
+        </div>
+        <div>
+          <div class="text-xs text-gray-400">السعر / التغيير</div>
+          <div id="selPrice" class="text-lg font-bold">--</div>
+        </div>
+        <div>
+          <div class="text-xs text-gray-400">الإشارة / الحالة</div>
+          <div id="selStatus" class="text-sm font-bold">--</div>
+        </div>
+        <div>
+          <div class="text-xs text-gray-400">القطاع</div>
+          <div id="selSector" class="text-xs text-gray-300">--</div>
+        </div>
+      </div>
+
+      <!-- شارت TradingView المباشر -->
+      <div class="card overflow-hidden gold-border" style="height: 430px;">
+        <div id="tv_chart_container" class="w-full h-full"></div>
+      </div>
+
+      <!-- الأخبار وإفصاحات SEC -->
+      <div class="card p-4">
+        <div class="flex justify-between items-center mb-3">
+          <h3 class="font-bold gold-text text-sm">📰 أخبار اليوم وإفصاحات SEC</h3>
+          <div class="flex gap-2">
+            <a id="tvLink" href="#" target="_blank" class="px-3 py-1 rounded-md text-xs bg-[#1b1b22] gold-text gold-border">TradingView ↗</a>
+            <a id="secLink" href="#" target="_blank" class="px-3 py-1 rounded-md text-xs bg-[#1b1b22] text-gray-200 border border-gray-700">SEC Edgar ↗</a>
+          </div>
+        </div>
+        <div class="bg-[#09090d] p-3 rounded-lg border border-gray-800 mb-3">
+          <span class="text-xs text-gray-400 block mb-1">آخر خبر (مترجم):</span>
+          <p id="newsText" class="text-sm text-gray-200">اختر سهماً لعرض أخباره...</p>
+        </div>
+        <div id="filingsList" class="space-y-2 text-xs text-gray-300"></div>
+      </div>
+
+    </div>
+  </div>
+
+  <footer class="text-center text-xs text-gray-500 mt-5 py-3 border-t border-gray-900">
+    ⚠️ تحليل فني ورادار بيانات فقط، وليست دعوة للشراء أو البيع.
+  </footer>
+
+  <script>
+    const API_BASE = "http://127.0.0.1:5000";
+    let allStocks = [];
+    let currentFilter = "ALL";
+    let selectedTicker = null;
+
+    async function loadRadar() {
+      try {
+        const res = await fetch(`${API_BASE}/api/radar`);
+        const data = await res.json();
+        allStocks = data.stocks || [];
+        document.getElementById("sessionBadge").textContent = data.session_title || "مباشر";
+        document.getElementById("updatedBadge").textContent = `آخر تحديث: ${data.updated_at || "--"} (السعودية)`;
+        renderTable();
+        if (!selectedTicker && allStocks.length > 0) {
+          selectStock(allStocks[0].ticker);
+        }
+      } catch (e) {
+        document.getElementById("stocksBody").innerHTML = `<tr><td colspan="4" class="text-center py-6 text-red-400">تعذر الاتصال بـ radar_server.py. تأكد من تشغيله أولاً.</td></tr>`;
+      }
+    }
+
+    async function forceRefresh() {
+      const btn = document.getElementById("refreshBtn");
+      btn.textContent = "⏳ جاري التحديث...";
+      btn.disabled = true;
+      try {
+        const res = await fetch(`${API_BASE}/api/refresh`, { method: "POST" });
+        const data = await res.json();
+        allStocks = data.stocks || [];
+        document.getElementById("updatedBadge").textContent = `آخر تحديث: ${data.updated_at || "--"} (السعودية)`;
+        renderTable();
+      } finally {
+        btn.textContent = "🔄 تحديث فوري";
+        btn.disabled = false;
+      }
+    }
+
+    function setFilter(f) {
+      currentFilter = f;
+      document.querySelectorAll(".filter-btn").forEach(b => {
+        if (b.dataset.filter === f) {
+          b.className = "filter-btn px-3 py-1.5 rounded-lg text-xs font-bold gold-bg";
+        } else {
+          b.className = "filter-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-[#16161d] text-gray-300 gold-border";
+        }
+      });
+      renderTable();
+    }
+
+    function renderTable() {
+      const filtered = currentFilter === "ALL" ? allStocks : allStocks.filter(s => s.signal === currentFilter);
+      document.getElementById("countBadge").textContent = `${filtered.length} سهم`;
+      const body = document.getElementById("stocksBody");
+      if (!filtered.length) {
+        body.innerHTML = `<tr><td colspan="4" class="text-center py-8 text-gray-500">لا توجد أسهم مطابقة لهذا الفلتر حالياً.</td></tr>`;
+        return;
+      }
+      body.innerHTML = filtered.map(s => {
+        const isPos = s.change >= 0;
+        const activeClass = s.ticker === selectedTicker ? "active-row" : "";
+        return `
+          <tr onclick="selectStock('${s.ticker}')" class="cursor-pointer hover:bg-[#181820] transition ${activeClass}">
+            <td class="py-2.5 px-1 font-bold text-white">${s.ticker}<div class="text-[10px] text-gray-400 font-normal">${s.signal}</div></td>
+            <td class="py-2.5 px-1 font-mono">$${s.price.toFixed(2)}</td>
+            <td class="py-2.5 px-1 font-mono font-bold ${isPos ? 'text-emerald-400' : 'text-red-400'}">${s.change_str}</td>
+            <td class="py-2.5 px-1 text-[11px] text-amber-300">${s.rvol_status} (${s.rvol})</td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    async function selectStock(ticker) {
+      selectedTicker = ticker;
+      const stock = allStocks.find(s => s.ticker === ticker);
+      renderTable();
+      if (!stock) return;
+
+      document.getElementById("selTicker").textContent = stock.ticker;
+      document.getElementById("selPrice").innerHTML = `$${stock.price.toFixed(2)} <span class="text-xs ${stock.change >= 0 ? 'text-emerald-400' : 'text-red-400'}">(${stock.change_str})</span>`;
+      document.getElementById("selStatus").innerHTML = `<span class="${stock.change >= 0 ? 'text-emerald-400' : 'text-red-400'}">${stock.status}</span> · ${stock.signal}`;
+      document.getElementById("selSector").textContent = `${stock.sector} / ${stock.industry}`;
+      document.getElementById("tvLink").href = `https://www.tradingview.com/chart/?symbol=${stock.ticker}`;
+
+      // تحميل شارت TradingView الرسمي المباشر
+      document.getElementById("tv_chart_container").innerHTML = "";
+      new TradingView.widget({
+        autosize: true,
+        symbol: stock.ticker,
+        interval: "D",
+        timezone: "Asia/Riyadh",
+        theme: "dark",
+        style: "1",
+        locale: "ar_AE",
+        toolbar_bg: "#101015",
+        enable_publishing: false,
+        allow_symbol_change: true,
+        container_id: "tv_chart_container"
+      });
+
+      // جلب الأخبار وإفصاحات SEC الحقيقية
+      document.getElementById("newsText").textContent = "جاري جلب آخر خبر...";
+      document.getElementById("filingsList").innerHTML = "";
+      try {
+        const res = await fetch(`${API_BASE}/api/details/${stock.ticker}`);
+        const d = await res.json();
+        document.getElementById("newsText").textContent = d.news || "لا يوجد خبر حديث";
+        document.getElementById("secLink").href = d.sec_url || "#";
+        if (d.filings && d.filings.length) {
+          document.getElementById("filingsList").innerHTML = d.filings.map(f =>
+            `<div class="flex justify-between items-center bg-[#15151c] px-3 py-2 rounded-lg">
+              <span><b class="gold-text">${f.form}</b> — ${f.desc} <span class="text-gray-500">(${f.date})</span></span>
+              <a href="${f.url}" target="_blank" class="text-amber-300 hover:underline">عرض ↗</a>
+            </div>`
+          ).join("");
+        } else {
+          document.getElementById("filingsList").innerHTML = `<div class="text-gray-500">لا توجد إفصاحات SEC حديثة.</div>`;
+        }
+      } catch {
+        document.getElementById("newsText").textContent = "تعذر جلب تفاصيل السهم.";
+      }
+    }
+
+    loadRadar();
+    setInterval(loadRadar, 180000); // تحديث تلقائي كل 3 دقائق
+  </script>
+</body>
+</html>
