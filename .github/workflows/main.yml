@@ -129,7 +129,7 @@ jobs:
         if: steps.market_check.outputs.should_run == 'true'
         run: |
           python -m pip install --upgrade pip
-          pip install requests urllib3 pytz yfinance deep-translator pillow
+          pip install requests urllib3 pytz yfinance deep-translator pillow matplotlib
 
       - name: Run Radar Script
         if: steps.market_check.outputs.should_run == 'true'
@@ -150,4 +150,4 @@ jobs:
         run: |
           SCRIPT="${{ inputs.script_to_run || 'telegram_radar_bot.py' }}"
           echo "Running $SCRIPT ..."
-          python "$SCRIPT"
+          python -u "$SCRIPT"
