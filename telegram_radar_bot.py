@@ -1,5 +1,6 @@
 import os
 import io
+import json
 import time
 import html
 from html.parser import HTMLParser
@@ -13,6 +14,14 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
+
+try:
+    import cloudscraper
+    _scraper = cloudscraper.create_scraper(
+        browser={"browser": "chrome", "platform": "windows", "desktop": True}
+    )
+except ImportError:
+    _scraper = None
 
 try:
     from deep_translator import GoogleTranslator
@@ -56,12 +65,13 @@ SEC_FORM_NAMES = {
 }
 
 session = requests.Session()
-retry = Retry(total=3, backoff_factor=1, status_forcelist=[403, 429, 500, 502, 503, 504])
+retry = Retry(total=2, backoff_factor=0.5, status_forcelist=[429, 500, 502, 503, 504])
 session.mount("https://", HTTPAdapter(max_retries=retry))
 
 _cik_cache = {}
 _news_cache = {}
 _sec_cache = {}
+_signal_cache = {}
 _last_stocks_cache = {}
 
 
@@ -97,7 +107,7 @@ def translate_ar(text):
                 if t and isinstance(t, str) and t.strip() and t.strip() != text.strip():
                     return t.strip()
             except Exception:
-                time.sleep(0.4)
+                time.sleep(0.3)
 
     # المحاولة 2: ترجمة Google المباشرة كخطة بديلة
     try:
@@ -185,38 +195,105 @@ class FinvizNewsParser(HTMLParser):
             self.buf.append(data)
 
 
-def fetch_finviz(signal, limit=12):
-    url = f"https://finviz.com/screener.ashx?v=111&s={signal}"
-    res = session.get(url, headers=FINVIZ_HEADERS, timeout=15)
-    res.raise_for_status()
-    p = FinvizRowsParser()
-    p.feed(res.text)
+# --- جلب الأسهم المتحركة (Finviz أولاً عبر cloudscraper + بديل Yahoo) ---
+def fetch_yahoo_fallback(signal, limit=12):
+    yf_map = {
+        "ta_topgainers": "day_gainers",
+        "ta_newhigh": "day_gainers",
+        "ta_mostactive": "most_actives",
+        "ta_unusualvolume": "most_actives",
+    }
+    scr_id = yf_map.get(signal, "day_gainers")
+    url = f"https://query1.finance.yahoo.com/v1/finance/screener/predefined/saved?formatted=false&scrIds={scr_id}&count={limit}"
     stocks = []
-    seen = set()
-    for row in p.rows:
-        t = str(row.get("row_key", "")).strip().upper()
-        if not t or t in seen:
-            continue
-        seen.add(t)
-        price = to_float(row.get("price"))
-        if not price or price <= 0:
-            continue
-        sector = (str(row.get("sector", "")) + " " + str(row.get("industry", ""))).lower()
-        if any(k in sector for k in ["bank", "insurance", "restaurant", "beverage"]):
-            continue
-        item = {
-            "ticker": t,
-            "price": price,
-            "change": str(row.get("change", "0%")),
-            "volume": str(row.get("volume", "-")),
-            "sector": str(row.get("sector", "-")),
-            "industry": str(row.get("industry", "-")),
-        }
-        _last_stocks_cache[t] = item
-        stocks.append(item)
-        if len(stocks) >= limit:
-            break
+    try:
+        r = requests.get(url, headers={"User-Agent": FINVIZ_HEADERS["User-Agent"]}, timeout=10)
+        if r.status_code == 200:
+            quotes = r.json().get("finance", {}).get("result", [{}])[0].get("quotes", [])
+            for q in quotes:
+                t = str(q.get("symbol", "")).upper().strip()
+                price = q.get("regularMarketPrice")
+                if not t or not price:
+                    continue
+                chg = q.get("regularMarketChangePercent", 0.0)
+                vol = q.get("regularMarketVolume", 0)
+                item = {
+                    "ticker": t,
+                    "price": float(price),
+                    "change": f"{float(chg):+.2f}%",
+                    "volume": f"{int(vol):,}" if vol else "-",
+                    "sector": "-",
+                    "industry": "-",
+                }
+                _last_stocks_cache[t] = item
+                stocks.append(item)
+                if len(stocks) >= limit:
+                    break
+    except Exception as e:
+        print(f"⚠️ Yahoo Fallback Error ({signal}): {e}", flush=True)
     return stocks
+
+
+def fetch_finviz(signal, limit=12):
+    now = time.time()
+    cached = _signal_cache.get(signal)
+    if cached and (now - cached[0]) < 180:  # كاش لمدة 3 دقائق
+        return cached[1], cached[2]
+
+    url = f"https://finviz.com/screener.ashx?v=111&s={signal}"
+    html_text = None
+    source_name = "Finviz"
+
+    # المحاولة 1: Finviz عبر cloudscraper
+    try:
+        client = _scraper if _scraper else requests
+        res = client.get(url, headers=FINVIZ_HEADERS, timeout=15)
+        if res.status_code == 200:
+            html_text = res.text
+        else:
+            print(f"⚠️ Finviz status {res.status_code} for {signal}", flush=True)
+    except Exception as e:
+        print(f"⚠️ Finviz Error ({signal}): {e}", flush=True)
+
+    stocks = []
+    if html_text:
+        p = FinvizRowsParser()
+        p.feed(html_text)
+        seen = set()
+        for row in p.rows:
+            t = str(row.get("row_key", "")).strip().upper()
+            if not t or t in seen:
+                continue
+            seen.add(t)
+            price = to_float(row.get("price"))
+            if not price or price <= 0:
+                continue
+            sector = (str(row.get("sector", "")) + " " + str(row.get("industry", ""))).lower()
+            if any(k in sector for k in ["bank", "insurance", "restaurant", "beverage"]):
+                continue
+            item = {
+                "ticker": t,
+                "price": price,
+                "change": str(row.get("change", "0%")),
+                "volume": str(row.get("volume", "-")),
+                "sector": str(row.get("sector", "-")),
+                "industry": str(row.get("industry", "-")),
+            }
+            _last_stocks_cache[t] = item
+            stocks.append(item)
+            if len(stocks) >= limit:
+                break
+
+    # المحاولة 2 (بديل احتياطي فقط إذا رفض Finviz): Yahoo Finance Screener
+    if not stocks:
+        stocks = fetch_yahoo_fallback(signal, limit=limit)
+        source_name = "Yahoo (بديل مؤقت)"
+
+    if stocks:
+        _signal_cache[signal] = (now, stocks, source_name)
+    elif cached:
+        return cached[1], cached[2]
+    return stocks, source_name
 
 
 def get_stock_info_fallback(ticker):
@@ -252,7 +329,8 @@ def fetch_news(ticker):
         return _news_cache[ticker][1]
     news = "لا يوجد خبر حديث"
     try:
-        res = session.get(f"https://finviz.com/quote.ashx?t={ticker}", headers=FINVIZ_HEADERS, timeout=10)
+        client = _scraper if _scraper else requests
+        res = client.get(f"https://finviz.com/quote.ashx?t={ticker}", headers=FINVIZ_HEADERS, timeout=10)
         if res.status_code == 200:
             p = FinvizNewsParser()
             p.feed(res.text)
@@ -342,11 +420,9 @@ def generate_analysis_chart(ticker, tf_key="1d"):
     if len(df) < 10:
         return None, None
 
-    # حساب متوسط الاتجاه لتحديد الإيجابية/السلبية وتلوين الخلفية
     df["EMA20"] = df["Close"].ewm(span=20, adjust=False).mean()
     is_bullish = df["Close"] >= df["EMA20"]
 
-    # حساب مستويات الدعم والمقاومة تلقائياً
     recent_high = float(df["High"].max())
     recent_low = float(df["Low"].min())
     last_close = float(df["Close"].iloc[-1])
@@ -356,7 +432,6 @@ def generate_analysis_chart(ticker, tf_key="1d"):
     resist_1 = float(mid_window["High"].quantile(0.85))
     pivot = (recent_high + recent_low + last_close) / 3.0
 
-    # رسم الشارت بخلفية سوداء وذهبية
     fig, ax = plt.subplots(figsize=(10, 5.4), dpi=140)
     fig.patch.set_facecolor("#09090d")
     ax.set_facecolor("#0f0f15")
@@ -369,12 +444,10 @@ def generate_analysis_chart(ticker, tf_key="1d"):
     bull_arr = is_bullish.values
     xs = list(range(len(df)))
 
-    # تلوين الخلفية (bgcolor): أخضر للإيجابية، أحمر للسلبية
     for i in xs:
         bg_color = "#10b981" if bull_arr[i] else "#ef4444"
         ax.axvspan(i - 0.5, i + 0.5, color=bg_color, alpha=0.11, lw=0, zorder=0)
 
-    # رسم الشموع اليابانية
     for i in xs:
         c_color = "#22c55e" if closes[i] >= opens[i] else "#f43f5e"
         ax.plot([i, i], [lows[i], highs[i]], color=c_color, linewidth=1.0, zorder=2)
@@ -383,17 +456,13 @@ def generate_analysis_chart(ticker, tf_key="1d"):
         rect = Rectangle((i - 0.3, body_low), 0.6, body_h, facecolor=c_color, edgecolor=c_color, zorder=3)
         ax.add_patch(rect)
 
-    # خط EMA20 الذهبي
     ax.plot(xs, ema20, color="#eab308", linewidth=1.5, label="EMA 20", zorder=4)
-
-    # خطوط الدعم والمقاومة التلقائية
     ax.axhline(recent_high, color="#ef4444", linestyle="--", linewidth=1.1, alpha=0.9, label=f"R2: {recent_high:.2f}")
     ax.axhline(resist_1, color="#f97316", linestyle=":", linewidth=1.0, alpha=0.9, label=f"R1: {resist_1:.2f}")
     ax.axhline(pivot, color="#eab308", linestyle="-.", linewidth=0.9, alpha=0.8, label=f"Pivot: {pivot:.2f}")
     ax.axhline(support_1, color="#22c55e", linestyle=":", linewidth=1.0, alpha=0.9, label=f"S1: {support_1:.2f}")
     ax.axhline(recent_low, color="#10b981", linestyle="--", linewidth=1.1, alpha=0.9, label=f"S2: {recent_low:.2f}")
 
-    # عناوين وتنسيق
     status_text = "POSITIVE (BULLISH)" if bool(bull_arr[-1]) else "NEGATIVE (BEARISH)"
     status_color = "#22c55e" if bool(bull_arr[-1]) else "#f43f5e"
     ax.set_title(
@@ -405,7 +474,6 @@ def generate_analysis_chart(ticker, tf_key="1d"):
     ax.tick_params(axis="x", colors="#9ca3af", labelsize=8)
     ax.yaxis.tick_right()
 
-    # تنسيق التواريخ على محور X
     step = max(1, len(df) // 7)
     tick_idx = xs[::step]
     fmt = "%m-%d %H:%M" if tf_key in ("15m", "2h") else "%Y-%m-%d"
@@ -442,7 +510,9 @@ def tg_post(method, payload):
     try:
         resp = requests.post(f"{TG_API}/{method}", json=payload, timeout=15).json()
         if not resp.get("ok"):
-            print(f"⚠️ TG API Error ({method}): {resp}", flush=True)
+            desc = str(resp.get("description", ""))
+            if "message is not modified" not in desc:
+                print(f"⚠️ TG API Error ({method}): {resp}", flush=True)
         return resp
     except Exception as e:
         print(f"⚠️ TG Connection Error ({method}): {e}", flush=True)
@@ -458,7 +528,6 @@ def tg_send_photo(chat_id, photo_buf, caption, reply_markup=None):
             "parse_mode": "HTML",
         }
         if reply_markup:
-            import json
             data["reply_markup"] = json.dumps(reply_markup)
         return requests.post(f"{TG_API}/sendPhoto", data=data, files=files, timeout=25).json()
     except Exception as e:
@@ -491,16 +560,16 @@ def show_signal_list(chat_id, message_id, sig_code, edit=True):
         "ta_mostactive": "🔥 الأكثر نشاطاً (Most Active)",
         "ta_unusualvolume": "📊 حجم غير اعتيادي (Unusual Volume)",
     }
-    stocks = fetch_finviz(sig_code, limit=10)
+    stocks, source_name = fetch_finviz(sig_code, limit=10)
     sa_time = datetime.now(pytz.timezone("Asia/Riyadh")).strftime("%I:%M %p")
 
     if not stocks:
-        text = f"{titles.get(sig_code, sig_code)}\n\nلا توجد أسهم مطابقة حالياً."
+        text = f"{titles.get(sig_code, sig_code)}\n\nتعذر جلب الأسهم حالياً، يمكنك البحث عن أي سهم مباشرة بكتابة رمزه (مثل: <code>NVDA</code>)."
         kb = {"inline_keyboard": [[{"text": "🔙 القائمة الرئيسية", "callback_data": "menu"}]]}
     else:
         text = (
             f"<b>{titles.get(sig_code, sig_code)}</b>\n"
-            f"⏱️ آخر تحديث: <code>{sa_time}</code>\n\n"
+            f"📡 المصدر: <code>{source_name}</code> | ⏱️ التحديث: <code>{sa_time}</code>\n\n"
             f"اضغط على أي سهم لعرض التفاصيل والشارت التحليلي:"
         )
         buttons, row = [], []
@@ -655,7 +724,6 @@ def run_bot():
                         if symbol:
                             show_stock_card(chat_id, None, symbol, edit=False)
                     elif raw_txt.isalpha() and 1 <= len(raw_txt) <= 5:
-                        # بحث مباشر بكتابة رمز السهم فقط
                         show_stock_card(chat_id, None, raw_txt.upper(), edit=False)
 
                 elif "callback_query" in upd:
