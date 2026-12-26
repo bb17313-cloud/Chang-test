@@ -505,7 +505,6 @@ def get_available_gemini_models():
                 name = m.get("name", "").replace("models/", "")
                 if "generateContent" in methods and name:
                     valid.append(name)
-            # ترتيب الأولوية: flash أولاً ثم الأحدث
             valid.sort(key=lambda x: (0 if "flash" in x else 1, 0 if "2." in x else 1, x))
             if valid:
                 print(f"✅ Available Gemini models: {valid[:5]}", flush=True)
@@ -608,12 +607,12 @@ def send_ai_decision(chat_id, ticker):
     tg_post("sendMessage", {"chat_id": chat_id, "text": msg, "parse_mode": "HTML", "reply_markup": kb})
 
 
-# --- توليد الشارت التحليلي (شموع + دعم ومقاومة + تلوين خلفية) ---
+# --- توليد الشارت الأبيض النظيف (مناطق العرض والطلب Supply/Demand + وقف الخسارة) ---
 TF_CONFIG = {
     "15m": {"label": "15m", "ar": "15 دقيقة", "period": "5d", "interval": "15m", "resample": None, "bars": 70},
     "2h":  {"label": "2H",  "ar": "ساعتين",   "period": "30d", "interval": "60m", "resample": "2h", "bars": 70},
-    "1d":  {"label": "1D",  "ar": "يومي",     "period": "6mo", "interval": "1d", "resample": None, "bars": 75},
-    "1wk": {"label": "1W",  "ar": "أسبوعي",   "period": "2y",  "interval": "1wk", "resample": None, "bars": 75},
+    "1d":  {"label": "Daily", "ar": "يومي",   "period": "6mo", "interval": "1d", "resample": None, "bars": 75},
+    "1wk": {"label": "Weekly", "ar": "أسبوعي", "period": "2y",  "interval": "1wk", "resample": None, "bars": 75},
 }
 
 
@@ -633,89 +632,126 @@ def generate_analysis_chart(ticker, tf_key="1d"):
         }).dropna()
 
     df = df.tail(cfg["bars"]).copy()
-    if len(df) < 10:
+    if len(df) < 15:
         return None, None
-
-    df["EMA20"] = df["Close"].ewm(span=20, adjust=False).mean()
-    is_bullish = df["Close"] >= df["EMA20"]
-
-    recent_high = float(df["High"].max())
-    recent_low = float(df["Low"].min())
-    last_close = float(df["Close"].iloc[-1])
-
-    mid_window = df.tail(min(25, len(df)))
-    support_1 = float(mid_window["Low"].quantile(0.15))
-    resist_1 = float(mid_window["High"].quantile(0.85))
-    pivot = (recent_high + recent_low + last_close) / 3.0
-
-    fig, ax = plt.subplots(figsize=(10, 5.4), dpi=140)
-    fig.patch.set_facecolor("#09090d")
-    ax.set_facecolor("#0f0f15")
 
     opens = df["Open"].values
     highs = df["High"].values
     lows = df["Low"].values
     closes = df["Close"].values
-    ema20 = df["EMA20"].values
-    bull_arr = is_bullish.values
-    xs = list(range(len(df)))
+    n = len(df)
+    xs = list(range(n))
 
-    for i in xs:
-        bg_color = "#10b981" if bull_arr[i] else "#ef4444"
-        ax.axvspan(i - 0.5, i + 0.5, color=bg_color, alpha=0.11, lw=0, zorder=0)
+    last_close = float(closes[-1])
+    price_max = float(highs.max())
+    price_min = float(lows.min())
+    price_range = max(price_max - price_min, 1e-6)
+    zone_half = price_range * 0.012
 
+    # استخراج مناطق العرض (قمم) ومناطق الطلب (قيعان) تلقائياً
+    raw_supply = []
+    raw_demand = []
+    win = 3
+    for i in range(win, n - win):
+        if highs[i] == max(highs[i - win:i + win + 1]):
+            raw_supply.append(float(highs[i]))
+        if lows[i] == min(lows[i - win:i + win + 1]):
+            raw_demand.append(float(lows[i]))
+
+    def merge_levels(levels, min_gap):
+        levels = sorted(levels, reverse=True)
+        merged = []
+        for lv in levels:
+            if not merged or abs(merged[-1] - lv) >= min_gap:
+                merged.append(lv)
+        return merged
+
+    min_gap = price_range * 0.045
+    supply_zones = merge_levels([lv for lv in raw_supply if lv >= last_close * 0.99], min_gap)[:5]
+    demand_zones = merge_levels([lv for lv in raw_demand if lv <= last_close * 1.01], min_gap)[:3]
+
+    if not supply_zones:
+        supply_zones = [price_max, (price_max + last_close) / 2.0]
+    if not demand_zones:
+        demand_zones = [price_min]
+
+    # مستويات وقف الخسارة أسفل أدنى منطقة طلب
+    base_demand = min(demand_zones)
+    sl1 = base_demand - price_range * 0.015
+    sl2 = base_demand - price_range * 0.032
+    sl3 = base_demand - price_range * 0.050
+
+    # إعداد الرسم بالخلفية البيضاء النظيفة
+    fig, ax = plt.subplots(figsize=(10.5, 5.6), dpi=150)
+    fig.patch.set_facecolor("#ffffff")
+    ax.set_facecolor("#ffffff")
+
+    # مناطق العرض (Supply - أحمر فاتح)
+    for idx, lv in enumerate(supply_zones):
+        lbl = "Supply" if idx == 0 else None
+        ax.axhspan(lv - zone_half, lv + zone_half, color="#f28b82", alpha=0.35, lw=0, zorder=0, label=lbl)
+        ax.text(n + 0.6, lv, f"{lv:.2f}", va="center", ha="left", fontsize=7.5, color="#991b1b", fontweight="bold")
+
+    # مناطق الطلب (Demand - أخضر فاتح)
+    for idx, lv in enumerate(demand_zones):
+        lbl = "Demand" if idx == 0 else None
+        ax.axhspan(lv - zone_half, lv + zone_half, color="#86efac", alpha=0.38, lw=0, zorder=0, label=lbl)
+        ax.text(n + 0.6, lv, f"{lv:.2f}", va="center", ha="left", fontsize=7.5, color="#166534", fontweight="bold")
+
+    # خطوط وقف الخسارة (Stop Loss)
+    ax.axhline(sl1, color="#f59e0b", linestyle="--", linewidth=0.9, zorder=1, label="Stop Loss")
+    ax.axhline(sl2, color="#d97706", linestyle="--", linewidth=0.9, zorder=1)
+    ax.axhline(sl3, color="#b45309", linestyle="--", linewidth=0.9, zorder=1)
+    ax.text(n + 0.6, sl1, f"{sl1:.2f} (SL1)", va="center", ha="left", fontsize=7, color="#d97706", fontweight="bold")
+    ax.text(n + 0.6, sl2, f"{sl2:.2f} (SL2)", va="center", ha="left", fontsize=7, color="#b45309", fontweight="bold")
+    ax.text(n + 0.6, sl3, f"{sl3:.2f} (SL3)", va="center", ha="left", fontsize=7, color="#92400e", fontweight="bold")
+
+    # الشموع اليابانية
     for i in xs:
-        c_color = "#22c55e" if closes[i] >= opens[i] else "#f43f5e"
+        c_color = "#22c55e" if closes[i] >= opens[i] else "#ef4444"
         ax.plot([i, i], [lows[i], highs[i]], color=c_color, linewidth=1.0, zorder=2)
         body_low = min(opens[i], closes[i])
-        body_h = max(abs(closes[i] - opens[i]), (recent_high - recent_low) * 0.004)
+        body_h = max(abs(closes[i] - opens[i]), price_range * 0.004)
         rect = Rectangle((i - 0.3, body_low), 0.6, body_h, facecolor=c_color, edgecolor=c_color, zorder=3)
         ax.add_patch(rect)
 
-    ax.plot(xs, ema20, color="#eab308", linewidth=1.5, label="EMA 20", zorder=4)
-    ax.axhline(recent_high, color="#ef4444", linestyle="--", linewidth=1.1, alpha=0.9, label=f"R2: {recent_high:.2f}")
-    ax.axhline(resist_1, color="#f97316", linestyle=":", linewidth=1.0, alpha=0.9, label=f"R1: {resist_1:.2f}")
-    ax.axhline(pivot, color="#eab308", linestyle="-.", linewidth=0.9, alpha=0.8, label=f"Pivot: {pivot:.2f}")
-    ax.axhline(support_1, color="#22c55e", linestyle=":", linewidth=1.0, alpha=0.9, label=f"S1: {support_1:.2f}")
-    ax.axhline(recent_low, color="#10b981", linestyle="--", linewidth=1.1, alpha=0.9, label=f"S2: {recent_low:.2f}")
+    ax.set_xlim(-1, n + 10)
+    ax.set_ylim(sl3 - price_range * 0.03, price_max + price_range * 0.04)
 
-    status_text = "POSITIVE (BULLISH)" if bool(bull_arr[-1]) else "NEGATIVE (BEARISH)"
-    status_color = "#22c55e" if bool(bull_arr[-1]) else "#f43f5e"
-    ax.set_title(
-        f"{ticker}  |  TF: {cfg['label']}  |  Close: ${last_close:.2f}  |  {status_text}",
-        color=status_color, fontsize=12, fontweight="bold", pad=12
-    )
-    ax.grid(color="#272733", linestyle="-", linewidth=0.5, alpha=0.6)
-    ax.tick_params(axis="y", colors="#e5e7eb", labelsize=9)
-    ax.tick_params(axis="x", colors="#9ca3af", labelsize=8)
-    ax.yaxis.tick_right()
+    ax.set_title(f"{ticker} - {cfg['label']} ({cfg['period'].upper()})", color="#111827", fontsize=12, fontweight="bold", pad=10)
+    ax.grid(color="#e5e7eb", linestyle="-", linewidth=0.6, alpha=0.9)
+    ax.tick_params(axis="y", colors="#374151", labelsize=8.5)
+    ax.tick_params(axis="x", colors="#374151", labelsize=8)
 
-    step = max(1, len(df) // 7)
+    step = max(1, n // 6)
     tick_idx = xs[::step]
-    fmt = "%m-%d %H:%M" if tf_key in ("15m", "2h") else "%Y-%m-%d"
+    fmt = "%m-%d %H:%M" if tf_key in ("15m", "2h") else "%d %b"
     ax.set_xticks(tick_idx)
     ax.set_xticklabels([df.index[i].strftime(fmt) for i in tick_idx], rotation=0)
 
     for spine in ax.spines.values():
-        spine.set_color("#d4af37")
-        spine.set_alpha(0.4)
+        spine.set_color("#9ca3af")
+        spine.set_linewidth(0.8)
 
-    ax.legend(loc="upper left", facecolor="#12121a", edgecolor="#d4af37", labelcolor="#f3f4f6", fontsize=8, ncol=2)
+    ax.legend(loc="upper left", facecolor="#ffffff", edgecolor="#e5e7eb", labelcolor="#1f2937", fontsize=8, framealpha=0.95)
     plt.tight_layout()
 
     buf = io.BytesIO()
-    fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
+    fig.savefig(buf, format="png", facecolor="#ffffff")
     plt.close(fig)
     buf.seek(0)
 
+    ema20 = float(df["Close"].ewm(span=20, adjust=False).mean().iloc[-1])
+    status_ar = "إيجابي 🟢" if last_close >= ema20 else "سلبي 🔴"
+
     meta = {
         "close": last_close,
-        "status_ar": "إيجابي 🟢" if bool(bull_arr[-1]) else "سلبي 🔴",
-        "r2": recent_high,
-        "r1": resist_1,
-        "pivot": pivot,
-        "s1": support_1,
-        "s2": recent_low,
+        "status_ar": status_ar,
+        "r2": supply_zones[0],
+        "r1": supply_zones[-1],
+        "pivot": (supply_zones[0] + demand_zones[0] + last_close) / 3.0,
+        "s1": demand_zones[0],
+        "s2": sl1,
         "tf_ar": cfg["ar"],
     }
     return buf, meta
@@ -877,11 +913,11 @@ def send_chart_reply(chat_id, ticker, tf_key):
         return
 
     caption = (
-        f"📊 <b>{html.escape(ticker)}</b> · فاصل <b>{meta['tf_ar']}</b>\n"
+        f"📈 <b>{html.escape(ticker)}</b> · الشارت ({meta['tf_ar']}) ومناطق العرض والطلب\n"
         f"الحالة: {meta['status_ar']} | الإغلاق: <code>${meta['close']:.2f}</code>\n\n"
-        f"🔴 R2: <code>${meta['r2']:.2f}</code> | R1: <code>${meta['r1']:.2f}</code>\n"
-        f"🟡 الارتكاز: <code>${meta['pivot']:.2f}</code>\n"
-        f"🟢 S1: <code>${meta['s1']:.2f}</code> | S2: <code>${meta['s2']:.2f}</code>\n"
+        f"🔴 أعلى عرض (Supply): <code>${meta['r2']:.2f}</code>\n"
+        f"🟢 أقرب طلب (Demand): <code>${meta['s1']:.2f}</code>\n"
+        f"🟠 وقف الخسارة (SL1): <code>${meta['s2']:.2f}</code>\n"
         f"⚠️ <i>تحليل فني آلي فقط، ليست توصية شراء أو بيع.</i>"
     )
     kb = {
