@@ -33,7 +33,7 @@ except ImportError:
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 CHAT_ID = os.getenv("CHAT_ID")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.0-flash").strip()
 
 if not BOT_TOKEN:
     raise ValueError("يرجى ضبط متغير BOT_TOKEN أولاً.")
@@ -427,7 +427,7 @@ def compute_5factor_score(ticker):
     if 52 <= rsi <= 72:
         buy_mom, sell_mom = 20, 0
     elif rsi > 72:
-        buy_mom, sell_mom = 10, 10  # تشبع شرائي
+        buy_mom, sell_mom = 10, 10
     elif 28 <= rsi <= 48:
         buy_mom, sell_mom = 0, 20
     else:
@@ -464,7 +464,6 @@ def compute_5factor_score(ticker):
     buy_score = buy_trend + buy_mom + buy_str + buy_vol + buy_ltf
     sell_score = sell_trend + sell_mom + sell_str + sell_vol + sell_ltf
 
-    # تحضير ملخص آخر 30 شمعة للذكاء الاصطناعي
     tail30 = df_d.tail(30)
     candles_text = []
     for idx, row in tail30.iterrows():
@@ -515,20 +514,29 @@ def ask_gemini_analysis(data):
 الأهداف: ...
 لماذا قد تفشل هذه الصفقة: (اذكر سببين واضحين من الأرقام)"""
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
+    models_to_try = [GEMINI_MODEL, "gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-flash-latest"]
+    seen = set()
+    unique_models = [m for m in models_to_try if m and not (m in seen or seen.add(m))]
+
     payload = {"contents": [{"parts": [{"text": prompt}]}]}
-    try:
-        r = requests.post(url, json=payload, timeout=25)
-        if r.status_code == 200:
-            res_json = r.json()
-            text = res_json["candidates"][0]["content"]["parts"][0]["text"].strip()
-            return html.escape(text)
-        else:
-            print(f"⚠️ Gemini Error {r.status_code}: {r.text[:200]}", flush=True)
-            return f"⚠️ تعذر الاتصال بـ Gemini (رمز {r.status_code})."
-    except Exception as e:
-        print(f"⚠️ Gemini Exception: {e}", flush=True)
-        return "⚠️ انتهت مهلة الاتصال بـ Gemini، حاول مرة أخرى."
+    last_err = ""
+
+    for model_name in unique_models:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
+        try:
+            r = requests.post(url, json=payload, timeout=25)
+            if r.status_code == 200:
+                res_json = r.json()
+                text = res_json["candidates"][0]["content"]["parts"][0]["text"].strip()
+                return html.escape(text)
+            else:
+                last_err = f"{model_name}: {r.status_code}"
+                print(f"⚠️ Gemini Error ({last_err}): {r.text[:200]}", flush=True)
+        except Exception as e:
+            last_err = str(e)
+            print(f"⚠️ Gemini Exception ({model_name}): {e}", flush=True)
+
+    return f"⚠️ تعذر الاتصال بـ Gemini ({last_err})."
 
 
 def send_ai_decision(chat_id, ticker):
