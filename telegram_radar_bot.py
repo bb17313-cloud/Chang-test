@@ -4,7 +4,7 @@ import json
 import time
 import html
 from html.parser import HTMLParser
-from datetime import datetime
+from datetime import datetime, timedelta
 import pytz
 import requests
 from requests.adapters import HTTPAdapter
@@ -34,6 +34,7 @@ BOT_TOKEN = os.getenv("BOT_TOKEN")
 CHAT_ID = os.getenv("CHAT_ID")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY", "").strip()
 
 if not BOT_TOKEN:
     raise ValueError("يرجى ضبط متغير BOT_TOKEN أولاً.")
@@ -138,6 +139,57 @@ def get_sec_desc(form_name):
     if base.startswith("424B"):
         return prefix + "نشرة طرح أوراق مالية"
     return prefix + SEC_FORM_NAMES.get(base, "إفصاح رسمي")
+
+
+# --- دوال Finnhub API (أسعار لحظية + أخبار رسمية) ---
+def fetch_finnhub_quote(ticker):
+    if not FINNHUB_API_KEY:
+        return None
+    try:
+        url = "https://finnhub.io/api/v1/quote"
+        r = requests.get(url, params={"symbol": ticker, "token": FINNHUB_API_KEY}, timeout=6)
+        if r.status_code == 200:
+            q = r.json()
+            price = q.get("c")
+            if price and float(price) > 0:
+                dp = float(q.get("dp") or 0.0)
+                return {
+                    "ticker": ticker,
+                    "price": float(price),
+                    "change": f"{dp:+.2f}%",
+                    "high": float(q.get("h") or 0.0),
+                    "low": float(q.get("l") or 0.0),
+                    "prev_close": float(q.get("pc") or 0.0),
+                    "source": "Finnhub ⚡",
+                }
+    except Exception as e:
+        print(f"⚠️ Finnhub Quote Error ({ticker}): {e}", flush=True)
+    return None
+
+
+def fetch_finnhub_news(ticker):
+    if not FINNHUB_API_KEY:
+        return None
+    try:
+        today = datetime.now().strftime("%Y-%m-%d")
+        week_ago = (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d")
+        url = "https://finnhub.io/api/v1/company-news"
+        r = requests.get(
+            url,
+            params={"symbol": ticker, "from": week_ago, "to": today, "token": FINNHUB_API_KEY},
+            timeout=6,
+        )
+        if r.status_code == 200:
+            items = r.json()
+            if isinstance(items, list) and items:
+                headline = str(items[0].get("headline", "")).strip()
+                if headline:
+                    if len(headline) > 120:
+                        headline = headline[:117] + "..."
+                    return translate_ar(headline)
+    except Exception as e:
+        print(f"⚠️ Finnhub News Error ({ticker}): {e}", flush=True)
+    return None
 
 
 class FinvizRowsParser(HTMLParser):
@@ -297,8 +349,27 @@ def fetch_finviz(signal, limit=12):
 
 
 def get_stock_info_fallback(ticker):
+    # 1. الأولوية لـ Finnhub للسعر اللحظي السريع
+    fh = fetch_finnhub_quote(ticker)
+    cached = _last_stocks_cache.get(ticker, {})
+    if fh:
+        item = {
+            "ticker": ticker,
+            "price": fh["price"],
+            "change": fh["change"],
+            "volume": cached.get("volume", "-"),
+            "sector": cached.get("sector", "-"),
+            "industry": cached.get("industry", "-"),
+            "source": fh["source"],
+        }
+        _last_stocks_cache[ticker] = item
+        return item
+
+    # 2. الكاش المحلي
     if ticker in _last_stocks_cache:
         return _last_stocks_cache[ticker]
+
+    # 3. بديل yfinance
     try:
         tk = yf.Ticker(ticker)
         hist = tk.history(period="5d", interval="1d")
@@ -315,6 +386,7 @@ def get_stock_info_fallback(ticker):
                 "volume": f"{vol:,}",
                 "sector": str(info.get("sector", "-")),
                 "industry": str(info.get("industry", "-")),
+                "source": "Yahoo",
             }
             _last_stocks_cache[ticker] = item
             return item
@@ -327,6 +399,14 @@ def fetch_news(ticker):
     now = time.time()
     if ticker in _news_cache and now - _news_cache[ticker][0] < 900:
         return _news_cache[ticker][1]
+
+    # 1. الأولوية لأخبار Finnhub الرسمية
+    fh_news = fetch_finnhub_news(ticker)
+    if fh_news:
+        _news_cache[ticker] = (now, fh_news)
+        return fh_news
+
+    # 2. بديل Finviz
     news = "لا يوجد خبر حديث"
     try:
         client = _scraper if _scraper else requests
@@ -931,7 +1011,8 @@ def show_stock_card(chat_id, message_id, ticker, back_sig="ta_topgainers", edit=
 
     details_lines = [f"🔹 <b>{html.escape(ticker)}</b>"]
     if s:
-        details_lines.append(f"💵 <code>${s['price']:.2f}</code> · 📈 <code>{html.escape(s['change'])}</code>")
+        src_note = f" ({s['source']})" if s.get("source") else ""
+        details_lines.append(f"💵 <code>${s['price']:.2f}</code> · 📈 <code>{html.escape(s['change'])}</code>{src_note}")
         if s.get("volume") and s["volume"] not in {"-", "None", "0"}:
             details_lines.append(f"📊 الحجم: <code>{html.escape(s['volume'])}</code>")
         if s.get("sector") and s["sector"] != "-":
@@ -1026,13 +1107,18 @@ def send_chart_reply(chat_id, ticker, tf_key):
 
 
 def run_bot():
-    print("🤖 جاري تشغيل بوت رادار الأسهم التفاعلي + AI...", flush=True)
+    print("🤖 جاري تشغيل بوت رادار الأسهم التفاعلي + AI + Finnhub...", flush=True)
     tg_post("deleteWebhook", {"drop_pending_updates": False})
 
     if CHAT_ID:
+        fh_status = "مفعّل ⚡" if FINNHUB_API_KEY else "غير مضبوط (يستخدم البديل)"
         tg_post("sendMessage", {
             "chat_id": CHAT_ID,
-            "text": "🟢 <b>تم تشغيل بوت الرادار التفاعلي + محلل AI والنماذج الفنية بنجاح!</b>\nيمكنك اختيار إشارة أو كتابة رمز أي سهم مباشرة.",
+            "text": (
+                "🟢 <b>تم تشغيل بوت الرادار التفاعلي + محلل AI والنماذج الفنية بنجاح!</b>\n"
+                f"📡 حالة Finnhub API: <code>{fh_status}</code>\n"
+                "يمكنك اختيار إشارة أو كتابة رمز أي سهم مباشرة."
+            ),
             "parse_mode": "HTML",
             "reply_markup": main_menu_keyboard(),
         })
