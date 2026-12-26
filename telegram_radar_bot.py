@@ -33,7 +33,7 @@ except ImportError:
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 CHAT_ID = os.getenv("CHAT_ID")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.0-flash").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
 
 if not BOT_TOKEN:
     raise ValueError("يرجى ضبط متغير BOT_TOKEN أولاً.")
@@ -76,6 +76,7 @@ _news_cache = {}
 _sec_cache = {}
 _signal_cache = {}
 _last_stocks_cache = {}
+_gemini_cached_model = None
 
 
 # --- دوال مساعدة ---
@@ -487,11 +488,39 @@ def compute_5factor_score(ticker):
     }
 
 
+def get_available_gemini_models():
+    """جلب قائمة الموديلات المتاحة فعلياً لمفتاح الـ API وتدعم generateContent"""
+    global _gemini_cached_model
+    if _gemini_cached_model:
+        return [_gemini_cached_model]
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_API_KEY}"
+    try:
+        r = requests.get(url, timeout=10)
+        if r.status_code == 200:
+            models = r.json().get("models", [])
+            valid = []
+            for m in models:
+                methods = m.get("supportedGenerationMethods", [])
+                name = m.get("name", "").replace("models/", "")
+                if "generateContent" in methods and name:
+                    valid.append(name)
+            # ترتيب الأولوية: flash أولاً ثم الأحدث
+            valid.sort(key=lambda x: (0 if "flash" in x else 1, 0 if "2." in x else 1, x))
+            if valid:
+                print(f"✅ Available Gemini models: {valid[:5]}", flush=True)
+                return valid
+    except Exception as e:
+        print(f"⚠️ Failed to list Gemini models: {e}", flush=True)
+
+    return [GEMINI_MODEL, "gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
+
+
 def ask_gemini_analysis(data):
+    global _gemini_cached_model
     if not GEMINI_API_KEY:
         return (
             "⚠️ لم يتم ضبط <code>GEMINI_API_KEY</code> في Secrets بعد.\n"
-            f"بناءً على التقييم الرقمي فقط:\n"
             f"• <b>القرار المبدئي:</b> {'شراء' if data['buy_score'] >= 70 else ('بيع' if data['sell_score'] >= 70 else 'انتظار')}"
         )
 
@@ -514,18 +543,16 @@ def ask_gemini_analysis(data):
 الأهداف: ...
 لماذا قد تفشل هذه الصفقة: (اذكر سببين واضحين من الأرقام)"""
 
-    models_to_try = [GEMINI_MODEL, "gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-flash-latest"]
-    seen = set()
-    unique_models = [m for m in models_to_try if m and not (m in seen or seen.add(m))]
-
+    models_to_try = get_available_gemini_models()
     payload = {"contents": [{"parts": [{"text": prompt}]}]}
     last_err = ""
 
-    for model_name in unique_models:
+    for model_name in models_to_try[:5]:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
         try:
             r = requests.post(url, json=payload, timeout=25)
             if r.status_code == 200:
+                _gemini_cached_model = model_name
                 res_json = r.json()
                 text = res_json["candidates"][0]["content"]["parts"][0]["text"].strip()
                 return html.escape(text)
