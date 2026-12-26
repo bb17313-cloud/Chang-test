@@ -420,11 +420,9 @@ def compute_5factor_score(ticker):
     avg_vol = float(df_d["Volume"].tail(20).mean()) or 1.0
     vol_ratio = vol / avg_vol
 
-    # 1. الاتجاه (25 نقطة)
     buy_trend = (15 if close > ema20 else 0) + (10 if ema20 > ema50 else 0)
     sell_trend = (15 if close < ema20 else 0) + (10 if ema20 < ema50 else 0)
 
-    # 2. الزخم - RSI (20 نقطة)
     if 52 <= rsi <= 72:
         buy_mom, sell_mom = 20, 0
     elif rsi > 72:
@@ -434,7 +432,6 @@ def compute_5factor_score(ticker):
     else:
         buy_mom, sell_mom = 10, 10
 
-    # 3. القوة - الموقع داخل نطاق آخر 20 شمعة (20 نقطة)
     hi20 = float(df_d["High"].tail(20).max())
     lo20 = float(df_d["Low"].tail(20).min())
     rng = max(hi20 - lo20, 1e-6)
@@ -442,13 +439,11 @@ def compute_5factor_score(ticker):
     buy_str = int(round(pos * 20))
     sell_str = 20 - buy_str
 
-    # 4. حجم التداول (15 نقطة)
     is_green = close >= float(last["Open"])
     vol_pts = min(15, int(vol_ratio * 10))
     buy_vol = vol_pts if is_green else 0
     sell_vol = vol_pts if not is_green else 0
 
-    # 5. الإطار الزمني الأصغر 15 دقيقة (20 نقطة)
     buy_ltf, sell_ltf = 10, 10
     try:
         df_15 = tk.history(period="5d", interval="15m")
@@ -607,7 +602,7 @@ def send_ai_decision(chat_id, ticker):
     tg_post("sendMessage", {"chat_id": chat_id, "text": msg, "parse_mode": "HTML", "reply_markup": kb})
 
 
-# --- توليد الشارت الأبيض النظيف (مناطق العرض والطلب Supply/Demand + وقف الخسارة) ---
+# --- توليد الشارت الأبيض النظيف (مناطق العرض والطلب + أهداف مرنة + وقف خسارة منطقي) ---
 TF_CONFIG = {
     "15m": {"label": "15m", "ar": "15 دقيقة", "period": "5d", "interval": "15m", "resample": None, "bars": 70},
     "2h":  {"label": "2H",  "ar": "ساعتين",   "period": "30d", "interval": "60m", "resample": "2h", "bars": 70},
@@ -667,16 +662,25 @@ def generate_analysis_chart(ticker, tf_key="1d"):
         return merged
 
     min_gap = price_range * 0.045
-    supply_zones = merge_levels([lv for lv in raw_supply if lv >= last_close * 0.99], min_gap)[:5]
-    demand_zones = merge_levels([lv for lv in raw_demand if lv <= last_close * 1.01], min_gap)[:3]
+    supply_zones = merge_levels([lv for lv in raw_supply if lv >= last_close * 0.99], min_gap)[:6]
+    demand_zones = merge_levels([lv for lv in raw_demand if lv <= last_close * 1.01], min_gap)[:4]
 
     if not supply_zones:
         supply_zones = [price_max, (price_max + last_close) / 2.0]
     if not demand_zones:
         demand_zones = [price_min]
 
-    # مستويات وقف الخسارة أسفل أدنى منطقة طلب
-    base_demand = min(demand_zones)
+    # 1. استخراج جميع الأهداف الممكنة فوق السعر الحالي (مرنة بدون تقييد بعدد ثابت)
+    targets = sorted([lv for lv in supply_zones if lv > last_close * 1.002])
+    is_extension = False
+    if not targets:
+        step = max(price_range * 0.25, last_close * 0.015)
+        targets = [round(last_close + step, 2)]
+        is_extension = True
+
+    # 2. اختيار أقرب منطقة طلب منطقية أسفل السعر للوقف (بدلاً من أدنى قاع تاريخي)
+    near_demands = [lv for lv in demand_zones if lv < last_close * 0.97]
+    base_demand = max(near_demands) if near_demands else max(demand_zones)
     sl1 = base_demand - price_range * 0.015
     sl2 = base_demand - price_range * 0.032
     sl3 = base_demand - price_range * 0.050
@@ -715,8 +719,10 @@ def generate_analysis_chart(ticker, tf_key="1d"):
         rect = Rectangle((i - 0.3, body_low), 0.6, body_h, facecolor=c_color, edgecolor=c_color, zorder=3)
         ax.add_patch(rect)
 
+    y_low = min(price_min, sl3) - price_range * 0.03
+    y_high = max(price_max, targets[-1]) + price_range * 0.04
     ax.set_xlim(-1, n + 10)
-    ax.set_ylim(sl3 - price_range * 0.03, price_max + price_range * 0.04)
+    ax.set_ylim(y_low, y_high)
 
     ax.set_title(f"{ticker} - {cfg['label']} ({cfg['period'].upper()})", color="#111827", fontsize=12, fontweight="bold", pad=10)
     ax.grid(color="#e5e7eb", linestyle="-", linewidth=0.6, alpha=0.9)
@@ -747,10 +753,9 @@ def generate_analysis_chart(ticker, tf_key="1d"):
     meta = {
         "close": last_close,
         "status_ar": status_ar,
-        "r2": supply_zones[0],
-        "r1": supply_zones[-1],
-        "pivot": (supply_zones[0] + demand_zones[0] + last_close) / 3.0,
-        "s1": demand_zones[0],
+        "targets": targets,
+        "is_extension": is_extension,
+        "s1": max(demand_zones),
         "s2": sl1,
         "tf_ar": cfg["ar"],
     }
@@ -912,10 +917,16 @@ def send_chart_reply(chat_id, ticker, tf_key):
         })
         return
 
+    target_lines = []
+    for i, tp in enumerate(meta["targets"], start=1):
+        label = "هدف امتداد (اختراق قمة)" if meta.get("is_extension") else f"الهدف {i} (TP{i})"
+        target_lines.append(f"🎯 {label}: <code>${tp:.2f}</code>")
+    targets_block = "\n".join(target_lines)
+
     caption = (
         f"📈 <b>{html.escape(ticker)}</b> · الشارت ({meta['tf_ar']}) ومناطق العرض والطلب\n"
         f"الحالة: {meta['status_ar']} | الإغلاق: <code>${meta['close']:.2f}</code>\n\n"
-        f"🔴 أعلى عرض (Supply): <code>${meta['r2']:.2f}</code>\n"
+        f"{targets_block}\n"
         f"🟢 أقرب طلب (Demand): <code>${meta['s1']:.2f}</code>\n"
         f"🟠 وقف الخسارة (SL1): <code>${meta['s2']:.2f}</code>\n"
         f"⚠️ <i>تحليل فني آلي فقط، ليست توصية شراء أو بيع.</i>"
