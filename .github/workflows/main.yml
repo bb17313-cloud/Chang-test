@@ -129,7 +129,7 @@ jobs:
         if: steps.market_check.outputs.should_run == 'true'
         run: |
           python -m pip install --upgrade pip
-          pip install requests urllib3 pytz yfinance deep-translator pillow matplotlib
+          pip install requests urllib3 pytz yfinance deep-translator pillow matplotlib cloudscraper
 
       - name: Run Radar Script
         if: steps.market_check.outputs.should_run == 'true'
@@ -137,6 +137,7 @@ jobs:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
           ENABLE_AI_ANALYSIS: ${{ vars.ENABLE_AI_ANALYSIS || 'true' }}
           AI_MAX_ALERTS_PER_CYCLE: ${{ vars.AI_MAX_ALERTS_PER_CYCLE || '5' }}
