@@ -69,6 +69,21 @@ SEC_FORM_NAMES = {
     "DEF 14A": "بيان الجمعية العمومية",
 }
 
+# --- فواصل الشارت والأزرار الأصلية (لا تتغير) ---
+TF_CONFIG = {
+    "15m": {"label": "15m", "ar": "15 دقيقة", "period": "5d", "interval": "15m", "resample": None, "bars": 80},
+    "2h":  {"label": "2H",  "ar": "ساعتين",   "period": "30d", "interval": "60m", "resample": "2h", "bars": 80},
+    "1d":  {"label": "Daily", "ar": "يومي",   "period": "6mo", "interval": "1d", "resample": None, "bars": 85},
+    "1wk": {"label": "Weekly", "ar": "أسبوعي", "period": "2y",  "interval": "1wk", "resample": None, "bars": 85},
+}
+
+# --- فواصل خاصة بتحليل AI فقط (ساعة / 4 ساعات / أسبوعي) ---
+AI_MTF_CONFIG = {
+    "1h":  {"label": "1H",     "ar": "ساعة",    "period": "1mo", "interval": "60m", "resample": None},
+    "4h":  {"label": "4H",     "ar": "4 ساعات", "period": "3mo", "interval": "60m", "resample": "4h"},
+    "1wk": {"label": "Weekly", "ar": "أسبوعي",  "period": "2y",  "interval": "1wk", "resample": None},
+}
+
 session = requests.Session()
 retry = Retry(total=2, backoff_factor=0.5, status_forcelist=[429, 500, 502, 503, 504])
 session.mount("https://", HTTPAdapter(max_retries=retry))
@@ -572,6 +587,28 @@ def compute_rsi(series, period=14):
     return (100 - (100 / (1 + rs))).fillna(50.0)
 
 
+def get_tf_snapshot(ticker, tf_key):
+    """جلب ملخص سريع لحالة السهم لتحليل AI فقط (ساعة، 4 ساعات، أسبوعي)."""
+    cfg = AI_MTF_CONFIG[tf_key]
+    try:
+        df = yf.Ticker(ticker).history(period=cfg["period"], interval=cfg["interval"])
+        if df is None or df.empty:
+            return None
+        if cfg["resample"]:
+            df = df.resample(cfg["resample"]).agg({
+                "Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"
+            }).dropna()
+        if len(df) < 20:
+            return None
+        ema20 = float(df["Close"].ewm(span=20, adjust=False).mean().iloc[-1])
+        rsi = float(compute_rsi(df["Close"], 14).iloc[-1])
+        close = float(df["Close"].iloc[-1])
+        trend = "صاعد" if close >= ema20 else "هابط"
+        return f"{cfg['ar']} ({cfg['label']}): {trend} | الإغلاق {close:.2f} | EMA20 {ema20:.2f} | RSI {rsi:.1f}"
+    except Exception:
+        return None
+
+
 def compute_5factor_score(ticker):
     tk = yf.Ticker(ticker)
     df_d = tk.history(period="6mo", interval="1d")
@@ -621,29 +658,30 @@ def compute_5factor_score(ticker):
     buy_vol = vol_pts if is_green else 0
     sell_vol = vol_pts if not is_green else 0
 
+    # تقييم الفواصل المتعددة الخاصة بتحليل AI فقط (ساعة، 4 ساعات، أسبوعي)
+    mtf_lines = []
+    for tf_k in ("1h", "4h", "1wk"):
+        snap = get_tf_snapshot(ticker, tf_k)
+        if snap:
+            mtf_lines.append(f"- {snap}")
+    mtf_summary = "\n".join(mtf_lines) if mtf_lines else "- غير متوفر"
+
     buy_ltf, sell_ltf = 10, 10
-    try:
-        df_15 = tk.history(period="5d", interval="15m")
-        if df_15 is not None and len(df_15) >= 20:
-            ema15 = float(df_15["Close"].ewm(span=20, adjust=False).mean().iloc[-1])
-            c15 = float(df_15["Close"].iloc[-1])
-            if c15 >= ema15:
-                buy_ltf, sell_ltf = 20, 0
-            else:
-                buy_ltf, sell_ltf = 0, 20
-    except Exception:
-        pass
+    if mtf_lines:
+        up_count = sum(1 for line in mtf_lines if "صاعد" in line)
+        if up_count >= 2:
+            buy_ltf, sell_ltf = 20, 0
+        elif up_count == 0:
+            buy_ltf, sell_ltf = 0, 20
 
     buy_score = buy_trend + buy_mom + buy_str + buy_vol + buy_ltf
     sell_score = sell_trend + sell_mom + sell_str + sell_vol + sell_ltf
 
     tail30 = df_d.tail(30)
-    candles_text = []
-    for idx, row in tail30.iterrows():
-        d_str = idx.strftime("%Y-%m-%d")
-        candles_text.append(
-            f"{d_str}: O={row['Open']:.2f} H={row['High']:.2f} L={row['Low']:.2f} C={row['Close']:.2f} V={int(row['Volume'])}"
-        )
+    candles_text = [
+        f"{idx.strftime('%Y-%m-%d')}: O={row['Open']:.2f} H={row['High']:.2f} L={row['Low']:.2f} C={row['Close']:.2f} V={int(row['Volume'])}"
+        for idx, row in tail30.iterrows()
+    ]
 
     geometry_text = extract_chart_geometry(df_d)
 
@@ -667,6 +705,7 @@ def compute_5factor_score(ticker):
         "buy_score": buy_score,
         "sell_score": sell_score,
         "geometry": geometry_text,
+        "mtf_summary": mtf_summary,
         "candles_30": "\n".join(candles_text),
     }
 
@@ -705,9 +744,9 @@ def ask_gemini_analysis(data):
             f"• <b>القرار المبدئي:</b> {'شراء' if data['buy_score'] >= 70 else ('بيع' if data['sell_score'] >= 70 else 'انتظار')}"
         )
 
-    prompt = f"""أنت محلل فني كمي محترف للسوق الأمريكي. حلل السهم {data['ticker']} بناءً على البيانات الرقمية والهندسية التالية فقط (بدون أي توصية مالية مضمونة):
+    prompt = f"""أنت محلل فني كمي محترف للسوق الأمريكي. حلل السهم {data['ticker']} بناءً على البيانات الرقمية والفواصل المتعددة التالية (بدون أي توصية مالية مضمونة):
 
-البيانات الرقمية:
+البيانات الرقمية (اليومي):
 - السعر الحالي: {data['close']:.2f}
 - EMA20: {data['ema20']:.2f} | EMA50: {data['ema50']:.2f}
 - RSI14: {data['rsi']:.1f}
@@ -715,32 +754,19 @@ def ask_gemini_analysis(data):
 - الدعم (20 يوم): {data['support']:.2f} | المقاومة (20 يوم): {data['resistance']:.2f}
 - تقييم الشراء (0-100): {data['buy_score']} | تقييم البيع (0-100): {data['sell_score']}
 
-هندسة القمم والقيعان المؤكدة (آخر 60 شمعة يومية):
+تحليل الفواصل الزمنية المتعددة (ساعة / 4 ساعات / أسبوعي):
+{data['mtf_summary']}
+
+هندسة القمم والقيعان المؤكدة:
 {data['geometry']}
 
-آخر 30 شمعة يومية:
-{data['candles_30']}
-
-مهمتك استخراج النموذج الفني إن وُجد بدقة وبدون تخمين، بالاعتماد على القوائم التالية:
-- النماذج الانعكاسية: الرأس والكتفين، الرأس والكتفين المقلوب، القمة المزدوجة، القمة الثلاثية، القاع المزدوج، القاع الثلاثي، الوتد الصاعد، الوتد الهابط.
-- النماذج الاستمرارية: العلم الصاعد/الهابط، الراية، المستطيل، المثلث الصاعد، المثلث الهابط.
-- النماذج المحايدة: المثلث المتماثل.
-(إذا لم يتطابق السعر بوضوح مع أي نموذج، اكتب بصراحة: "لا يوجد نموذج واضح حالياً").
-
-طبّق القواعد الثلاث:
-1. لا يُعتمد النموذج إلا بإغلاق خارج حدوده (خط العنق أو الضلع). إذا كان داخل النموذج فاكتب "قيد التكوين" والقرار "انتظار".
-2. اربط مصداقية الاختراق/الكسر بنسبة الحجم ({data['vol_ratio']:.2f}x).
-3. وضّح إن كان السعر في مرحلة "إعادة اختبار" للخط المخترق أم لا.
-
-أجب باللغة العربية وباختصار شديد ومنظم بالشكل التالي فقط:
-النموذج الفني: (الاسم — التصنيف: انعكاسي/استمراري/محايد) أو (لا يوجد نموذج واضح حالياً)
-حالة النموذج: (قيد التكوين / اختراق مؤكد بإغلاق / كسر مؤكد بإغلاق / فاشل) مع ذكر مستوى الاختراق أو خط العنق
-إعادة الاختبار: (نعم - قيد إعادة الاختبار / لا - لم يعد الاختبار / غير منطبق)
-القرار: (شراء / بيع / انتظار)
-نقطة الدخول: ...
-وقف الخسارة: ...
-الأهداف: ...
-لماذا قد تفشل هذه الصفقة: (اذكر سببين واضحين من الأرقام)"""
+أجب باللغة العربية وباختصار شديد ومنظم بنفس شكل التحليل الاحترافي التالي فقط:
+الاتجاه العام: (مثلاً: ارتداد صاعد بعد كسر خط الاتجاه الهابط / اتجاه هابط...)
+توافق الفواصل (ساعة / 4 ساعات / أسبوعي): (ملخص سطر واحد لتوافق الفواصل الثلاثة)
+فوق {data['close']:.2f}: قد يمتد إلى (هدف 1) ثم (هدف 2)
+تحت (أقرب دعم): قد يختبر (دعم 2) ثم (دعم 3)
+الرؤية: (إيجابية في حال الاستقرار فوق... / سلبية تحت...)
+القرار: (شراء / بيع / انتظار)"""
 
     models_to_try = get_available_gemini_models()
     payload = {"contents": [{"parts": [{"text": prompt}]}]}
@@ -753,14 +779,10 @@ def ask_gemini_analysis(data):
             if r.status_code == 200:
                 _gemini_cached_model = model_name
                 res_json = r.json()
-                text = res_json["candidates"][0]["content"]["parts"][0]["text"].strip()
-                return html.escape(text)
-            else:
-                last_err = f"{model_name}: {r.status_code}"
-                print(f"⚠️ Gemini Error ({last_err}): {r.text[:200]}", flush=True)
+                return html.escape(res_json["candidates"][0]["content"]["parts"][0]["text"].strip())
+            last_err = f"{model_name}: {r.status_code}"
         except Exception as e:
             last_err = str(e)
-            print(f"⚠️ Gemini Exception ({model_name}): {e}", flush=True)
 
     return f"⚠️ تعذر الاتصال بـ Gemini ({last_err})."
 
@@ -768,7 +790,7 @@ def ask_gemini_analysis(data):
 def send_ai_decision(chat_id, ticker):
     tg_post("sendMessage", {
         "chat_id": chat_id,
-        "text": f"⏳ جاري تحليل <b>{html.escape(ticker)}</b> رقمياً (5 عوامل + كشف النماذج الفنية) واستشارة الذكاء الاصطناعي...",
+        "text": f"⏳ جاري تحليل <b>{html.escape(ticker)}</b> على فواصل (ساعة / 4 ساعات / يومي / أسبوعي) واستشارة الذكاء الاصطناعي...",
         "parse_mode": "HTML",
     })
     data = compute_5factor_score(ticker)
@@ -786,7 +808,7 @@ def send_ai_decision(chat_id, ticker):
     badge = "🟢 إشارة قوية" if buy_s >= 70 else ("🔴 سلبية قوية" if sell_s >= 70 else "🟡 حياد / انتظار")
 
     msg = (
-        f"🤖 <b>التحليل الكمي + النماذج الفنية لسهم {html.escape(ticker)}</b>\n"
+        f"🤖 <b>التحليل الكمي متعدد الفواصل لسهم {html.escape(ticker)}</b>\n"
         f"الحالة: <b>{badge}</b>\n\n"
         f"📊 <b>التقييم من 100 (5 عوامل):</b>\n"
         f"• الشراء: <code>{buy_s}/100</code> | البيع: <code>{sell_s}/100</code>\n"
@@ -807,15 +829,7 @@ def send_ai_decision(chat_id, ticker):
     tg_post("sendMessage", {"chat_id": chat_id, "text": msg, "parse_mode": "HTML", "reply_markup": kb})
 
 
-# --- توليد الشارت الاحترافي الداكن مطابق لـ TradingView مع السعر اللحظي الحقيقي ---
-TF_CONFIG = {
-    "15m": {"label": "15m", "ar": "15 دقيقة", "period": "5d", "interval": "15m", "resample": None, "bars": 80},
-    "2h":  {"label": "2H",  "ar": "ساعتين",   "period": "30d", "interval": "60m", "resample": "2h", "bars": 80},
-    "1d":  {"label": "Daily", "ar": "يومي",   "period": "6mo", "interval": "1d", "resample": None, "bars": 85},
-    "1wk": {"label": "Weekly", "ar": "أسبوعي", "period": "2y",  "interval": "1wk", "resample": None, "bars": 85},
-}
-
-
+# --- توليد الشارت باللون الأسود الفحمي مطابق للصورة المرجعية ---
 def generate_analysis_chart(ticker, tf_key="1d"):
     cfg = TF_CONFIG.get(tf_key, TF_CONFIG["1d"])
     df = yf.Ticker(ticker).history(period=cfg["period"], interval=cfg["interval"])
@@ -824,14 +838,10 @@ def generate_analysis_chart(ticker, tf_key="1d"):
 
     if cfg["resample"]:
         df = df.resample(cfg["resample"]).agg({
-            "Open": "first",
-            "High": "max",
-            "Low": "min",
-            "Close": "last",
-            "Volume": "sum",
+            "Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"
         }).dropna()
 
-    # تحديث آخر شمعة بالسعر اللحظي الفعلي (Pre-Market / After-Hours / Live)
+    # تحديث السعر اللحظي الحقيقي (Pre-Market / After-Hours / Live)
     live_p, live_tag_str = fetch_true_prepost_price(ticker)
     if live_p is None:
         fh_live = fetch_finnhub_quote(ticker)
@@ -844,7 +854,6 @@ def generate_analysis_chart(ticker, tf_key="1d"):
         df.iloc[-1, df.columns.get_loc("High")] = max(float(df["High"].iloc[-1]), live_p)
         df.iloc[-1, df.columns.get_loc("Low")] = min(float(df["Low"].iloc[-1]), live_p)
 
-    # حساب RSI بعد تحديث السعر اللحظي لضمان دقة القراءة
     df["RSI"] = compute_rsi(df["Close"], 14)
     df = df.tail(cfg["bars"]).copy()
     if len(df) < 15:
@@ -871,10 +880,8 @@ def generate_analysis_chart(ticker, tf_key="1d"):
     price_max = float(highs.max())
     price_min = float(lows.min())
     price_range = max(price_max - price_min, 1e-6)
-    zone_half = price_range * 0.018
 
-    raw_supply = []
-    raw_demand = []
+    raw_supply, raw_demand = [], []
     win = 3
     for i in range(win, n - win):
         if highs[i] == max(highs[i - win:i + win + 1]):
@@ -890,7 +897,7 @@ def generate_analysis_chart(ticker, tf_key="1d"):
                 merged.append(lv)
         return merged
 
-    min_gap = price_range * 0.065
+    min_gap = price_range * 0.075
     resistances = merge_levels([lv for lv in raw_supply if lv > last_close * 1.005], min_gap, desc=False)[:2]
     supports = merge_levels([lv for lv in raw_demand if lv < last_close * 0.995], min_gap, desc=True)[:3]
 
@@ -900,11 +907,10 @@ def generate_analysis_chart(ticker, tf_key="1d"):
     elif len(resistances) == 1:
         step = max(price_range * 0.12, last_close * 0.02)
         resistances.append(round(resistances[0] + step, 2))
-
     if not supports:
         supports = [round(price_min, 2)]
 
-    # حساب خط الاتجاه الهابط تلقائياً + نقطة الاختراق (Breakout)
+    # خط الاتجاه الهابط الأبيض
     trendline = None
     breakout_pt = None
     idx1 = int(np.argmax(highs))
@@ -925,59 +931,38 @@ def generate_analysis_chart(ticker, tf_key="1d"):
                     breakout_pt = (j, float(line_y))
                     break
 
-    bg_color = "#131722"
-    grid_color = "#2a2e39"
-    text_color = "#d1d4dc"
-    up_color = "#089981"
-    down_color = "#f23645"
+    # ألوان التصميم الأسود الفحمي المطابق للصورة
+    bg_color = "#0b0f19"
+    grid_color = "#1c2230"
+    text_color = "#d1d5db"
+    up_color = "#22c55e"
+    down_color = "#ef4444"
 
     fig, (ax, ax_vol, ax_rsi) = plt.subplots(
         3, 1, figsize=(12.0, 6.8), dpi=150, sharex=True,
-        gridspec_kw={"height_ratios": [4.2, 0.9, 1.3], "hspace": 0.06}
+        gridspec_kw={"height_ratios": [4.3, 0.8, 1.2], "hspace": 0.05}
     )
     fig.patch.set_facecolor(bg_color)
     for a in (ax, ax_vol, ax_rsi):
         a.set_facecolor(bg_color)
-        a.grid(color=grid_color, linestyle="-", linewidth=0.5, alpha=0.7, zorder=0)
+        a.grid(color=grid_color, linestyle="-", linewidth=0.5, alpha=0.65, zorder=0)
         a.tick_params(axis="y", colors=text_color, labelsize=8)
         a.yaxis.tick_right()
         for spine in a.spines.values():
-            spine.set_color("#363a45")
+            spine.set_color("#1f2937")
             spine.set_linewidth(0.8)
 
-    x_zone_start = max(0, int(n * 0.42))
-    x_zone_end = n - 0.3
-
+    # رسم خطوط المقاومة الحمراء (مع كتابة RXX.XX فوق الخط)
     for lv in resistances:
-        ax.plot([0, n + 2], [lv, lv], color=down_color, linestyle="--", linewidth=0.9, alpha=0.85, zorder=1)
-        rect = Rectangle(
-            (x_zone_start, lv - zone_half),
-            x_zone_end - x_zone_start,
-            zone_half * 2,
-            facecolor=down_color, edgecolor=down_color, alpha=0.18, linewidth=1.1, zorder=1
-        )
-        ax.add_patch(rect)
-        ax.text(
-            n + 1.0, lv, f" R {lv:.2f} ",
-            va="center", ha="left", fontsize=8, color="#ffffff", fontweight="bold",
-            bbox=dict(boxstyle="round,pad=0.25", facecolor=down_color, edgecolor="none"), zorder=6
-        )
+        ax.axhline(lv, color=down_color, linestyle="-", linewidth=1.25, alpha=0.92, zorder=1)
+        ax.text(n - 1.5, lv + price_range * 0.015, f"R{lv:.2f}", color=down_color, fontsize=8.5, fontweight="bold", ha="right", va="bottom", zorder=6)
 
+    # رسم خطوط الدعم الخضراء (مع كتابة SXX.XX فوق الخط)
     for lv in supports:
-        ax.plot([0, n + 2], [lv, lv], color=up_color, linestyle="--", linewidth=0.9, alpha=0.85, zorder=1)
-        rect = Rectangle(
-            (x_zone_start, lv - zone_half),
-            x_zone_end - x_zone_start,
-            zone_half * 2,
-            facecolor=up_color, edgecolor=up_color, alpha=0.18, linewidth=1.1, zorder=1
-        )
-        ax.add_patch(rect)
-        ax.text(
-            n + 1.0, lv, f" S {lv:.2f} ",
-            va="center", ha="left", fontsize=8, color="#ffffff", fontweight="bold",
-            bbox=dict(boxstyle="round,pad=0.25", facecolor=up_color, edgecolor="none"), zorder=6
-        )
+        ax.axhline(lv, color=up_color, linestyle="-", linewidth=1.25, alpha=0.92, zorder=1)
+        ax.text(n - 1.5, lv + price_range * 0.015, f"S{lv:.2f}", color=up_color, fontsize=8.5, fontweight="bold", ha="right", va="bottom", zorder=6)
 
+    # الشموع اليابانية
     for i in xs:
         c_col = up_color if closes[i] >= opens[i] else down_color
         ax.plot([i, i], [lows[i], highs[i]], color=c_col, linewidth=1.0, zorder=2)
@@ -985,83 +970,62 @@ def generate_analysis_chart(ticker, tf_key="1d"):
         b_h = max(abs(closes[i] - opens[i]), price_range * 0.004)
         ax.add_patch(Rectangle((i - 0.3, b_low), 0.6, b_h, facecolor=c_col, edgecolor=c_col, zorder=3))
 
+    # خط الاتجاه الهابط الأبيض
     if trendline:
         x1, y1, x2, y2 = trendline
-        ax.plot([x1, x2], [y1, y2], color="#ffffff", linestyle="-", linewidth=1.6, zorder=4)
+        ax.plot([x1, x2], [y1, y2], color="#ffffff", linestyle="-", linewidth=1.8, zorder=4)
         if breakout_pt:
             bx, by = breakout_pt
             ax.annotate(
-                "Breakout",
-                xy=(bx, by),
-                xytext=(bx + 3.0, by),
-                color="#e5e7eb",
-                fontsize=7.5,
-                fontweight="bold",
-                va="center",
-                arrowprops=dict(arrowstyle="->", color="#e5e7eb", lw=1.0),
-                zorder=5
+                "Breakout", xy=(bx, by), xytext=(bx + 3.0, by),
+                color="#e5e7eb", fontsize=7.5, fontweight="bold", va="center",
+                arrowprops=dict(arrowstyle="->", color="#e5e7eb", lw=1.0), zorder=5
             )
-
-    ax.axhline(last_close, color=up_color if chg_val >= 0 else down_color, linestyle=":", linewidth=0.8, alpha=0.6)
-    ax.text(
-        n + 8.5, last_close, f"{last_close:.2f}",
-        va="center", ha="left", fontsize=7.5, color="#ffffff", fontweight="bold",
-        bbox=dict(boxstyle="square,pad=0.18", facecolor=up_color if chg_val >= 0 else down_color, edgecolor="none"),
-        zorder=7
-    )
 
     live_tag = f" [{live_tag_str}]" if live_tag_str else ""
     ax.text(
         0.01, 0.96,
-        f"{ticker} · {cfg['label']}{live_tag}   O{last_open:.2f}  H{last_high:.2f}  L{last_low:.2f}  C{last_close:.2f}  {chg_val:+.2f} ({chg_pct:+.2f}%)",
-        transform=ax.transAxes, color=text_color, fontsize=9, fontweight="bold", va="top", ha="left"
+        f"{ticker} · ({cfg['label']}){live_tag}   O{last_open:.2f}  H{last_high:.2f}  L{last_low:.2f}  C{last_close:.2f}  {chg_val:+.2f} ({chg_pct:+.2f}%)",
+        transform=ax.transAxes, color="#ffffff", fontsize=9.2, fontweight="bold", va="top", ha="left"
     )
 
+    # صندوق التحليل أعلى اليمين (بالإنجليزي داخل الصورة لتجنب تقطع الحروف على سيرفر Linux)
     r1, r2 = resistances[0], resistances[-1]
     s1 = supports[0]
     s2 = supports[1] if len(supports) > 1 else supports[0]
     trend_en = "Bullish rebound after Breakout" if breakout_pt else ("Bullish above support" if last_close >= s1 else "Bearish below resistance")
+    outlook_en = f"Positive if holding above {s1:.2f}" if last_close >= s1 else f"Cautious below {r1:.2f}"
 
     box_lines = [
-        f"{ticker} Technical Analysis",
+        f"{ticker} Analysis ({cfg['label']})",
         f"Trend: {trend_en}",
         f"Above {last_close:.2f} -> {r1:.2f} then {r2:.2f}",
         f"Below {s1:.2f} -> test {s2:.2f}",
-        "Red: Resistance | Green: Support",
+        f"Red (R): {r1:.2f} - {r2:.2f}",
+        f"Green (S): {s1:.2f} - {s2:.2f}",
+        f"Outlook: {outlook_en}",
     ]
-    box_text = "\n".join(box_lines)
     ax.text(
-        0.97, 0.95, box_text,
-        transform=ax.transAxes, color="#e5e7eb", fontsize=8.5, va="top", ha="right",
+        0.97, 0.95, "\n".join(box_lines),
+        transform=ax.transAxes, color="#f3f4f6", fontsize=8.3, va="top", ha="right",
         linespacing=1.55,
-        bbox=dict(boxstyle="round,pad=0.6", facecolor="#1e222d", edgecolor="#363a45", alpha=0.92, linewidth=1.0),
+        bbox=dict(boxstyle="round,pad=0.6", facecolor="#111827", edgecolor="#374151", alpha=0.92, linewidth=1.0),
         zorder=8
     )
 
-    y_low = min(price_min, min(supports)) - price_range * 0.08
-    y_high = max(price_max, max(resistances)) + price_range * 0.14
-    ax.set_xlim(-1, n + 10)
-    ax.set_ylim(y_low, y_high)
+    ax.set_xlim(-1, n + 4)
+    ax.set_ylim(min(price_min, min(supports)) - price_range * 0.08, max(price_max, max(resistances)) + price_range * 0.22)
 
     vol_colors = [up_color if closes[i] >= opens[i] else down_color for i in xs]
-    ax_vol.bar(xs, volumes, color=vol_colors, width=0.6, alpha=0.65, zorder=2)
+    ax_vol.bar(xs, volumes, color=vol_colors, width=0.6, alpha=0.55, zorder=2)
     ax_vol.set_yticks([])
 
-    ax_rsi.plot(xs, rsi_vals, color="#2962ff", linewidth=1.3, zorder=3)
+    ax_rsi.plot(xs, rsi_vals, color="#3b82f6", linewidth=1.3, zorder=3)
     ax_rsi.axhline(70, color=down_color, linestyle=":", linewidth=0.7, alpha=0.7)
     ax_rsi.axhline(30, color=up_color, linestyle=":", linewidth=0.7, alpha=0.7)
-    ax_rsi.fill_between(xs, 30, 70, color="#2962ff", alpha=0.07, zorder=1)
     ax_rsi.set_ylim(0, 100)
-    ax_rsi.set_yticks([25, 50, 75])
-    ax_rsi.text(
-        0.01, 0.88, f"RSI (14)  {last_rsi:.2f}",
-        transform=ax_rsi.transAxes, color="#60a5fa", fontsize=8, fontweight="bold", va="top", ha="left"
-    )
-    ax_rsi.text(
-        n + 8.5, last_rsi, f"{last_rsi:.2f}",
-        va="center", ha="left", fontsize=7.2, color="#ffffff", fontweight="bold",
-        bbox=dict(boxstyle="square,pad=0.15", facecolor="#2962ff", edgecolor="none")
-    )
+    ax_rsi.set_yticks([30, 50, 70])
+    ax_rsi.text(0.01, 0.88, f"RSI (14)  {last_rsi:.2f}", transform=ax_rsi.transAxes, color="#60a5fa", fontsize=8, fontweight="bold", va="top", ha="left")
 
     step = max(1, n // 7)
     tick_idx = xs[::step]
@@ -1069,7 +1033,7 @@ def generate_analysis_chart(ticker, tf_key="1d"):
     ax_rsi.set_xticks(tick_idx)
     ax_rsi.set_xticklabels([df.index[i].strftime(fmt) for i in tick_idx], color=text_color, fontsize=8)
 
-    plt.subplots_adjust(left=0.03, right=0.89, top=0.95, bottom=0.06, hspace=0.06)
+    plt.subplots_adjust(left=0.03, right=0.91, top=0.95, bottom=0.06, hspace=0.05)
 
     buf = io.BytesIO()
     fig.savefig(buf, format="png", facecolor=bg_color)
@@ -1078,28 +1042,17 @@ def generate_analysis_chart(ticker, tf_key="1d"):
 
     ema20 = float(df["Close"].ewm(span=20, adjust=False).mean().iloc[-1])
     status_ar = "إيجابي 🟢" if last_close >= ema20 else "سلبي 🔴"
-
     sl1 = round(s1 - price_range * 0.025, 2)
     risk = max(last_close - sl1, 0.01)
-    reward_max = max(r2 - last_close, 0.0)
-    rr_ratio = reward_max / risk
+    rr_ratio = max(r2 - last_close, 0.0) / risk
     risk_pct = (risk / last_close) * 100.0
 
-    meta = {
-        "close": last_close,
-        "status_ar": status_ar,
-        "targets": resistances,
-        "is_extension": False,
-        "s1": s1,
-        "s2": sl1,
-        "rr_ratio": rr_ratio,
-        "risk_pct": risk_pct,
-        "tf_ar": cfg["ar"],
-        "rsi": last_rsi,
-        "breakout": breakout_pt is not None,
+    return buf, {
+        "close": last_close, "status_ar": status_ar, "targets": resistances,
+        "s1": s1, "s2": sl1, "rr_ratio": rr_ratio, "risk_pct": risk_pct,
+        "tf_ar": cfg["ar"], "rsi": last_rsi, "breakout": breakout_pt is not None,
         "live_tag": live_tag_str or "",
     }
-    return buf, meta
 
 
 # --- واجهات تلغرام التفاعلية ---
@@ -1298,7 +1251,7 @@ def send_chart_reply(chat_id, ticker, tf_key):
 
 
 def run_bot():
-    print("🤖 جاري تشغيل بوت رادار الأسهم التفاعلي + AI + PrePost Live...", flush=True)
+    print("🤖 جاري تشغيل بوت رادار الأسهم التفاعلي + AI متعدد الفواصل + PrePost Live...", flush=True)
     tg_post("deleteWebhook", {"drop_pending_updates": False})
 
     if CHAT_ID:
@@ -1306,7 +1259,7 @@ def run_bot():
         tg_post("sendMessage", {
             "chat_id": CHAT_ID,
             "text": (
-                "🟢 <b>تم تشغيل بوت الرادار التفاعلي + محلل AI والنماذج الفنية بنجاح!</b>\n"
+                "🟢 <b>تم تشغيل بوت الرادار التفاعلي + محلل AI متعدد الفواصل بنجاح!</b>\n"
                 f"📡 السعر اللحظي: <code>Yahoo Pre/After + Finnhub ({fh_status})</code>\n"
                 "يمكنك اختيار إشارة أو كتابة رمز أي سهم مباشرة."
             ),
