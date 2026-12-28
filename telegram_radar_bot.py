@@ -14,7 +14,7 @@ import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.patches import Rectangle, FancyBboxPatch
+from matplotlib.patches import Rectangle
 
 try:
     import arabic_reshaper
@@ -758,7 +758,7 @@ def send_ai_decision(chat_id, ticker):
     tg_post("sendMessage", {"chat_id": chat_id, "text": msg, "parse_mode": "HTML", "reply_markup": kb})
 
 
-# --- توليد الشارت الاحترافي الداكن مطابق للصورة المرجعية (TradingView Style + R/S + Trendline + Breakout + Volume + RSI) ---
+# --- توليد الشارت الاحترافي الداكن مطابق لـ TradingView مع السعر اللحظي من Finnhub ---
 TF_CONFIG = {
     "15m": {"label": "15m", "ar": "15 دقيقة", "period": "5d", "interval": "15m", "resample": None, "bars": 80},
     "2h":  {"label": "2H",  "ar": "ساعتين",   "period": "30d", "interval": "60m", "resample": "2h", "bars": 80},
@@ -782,7 +782,15 @@ def generate_analysis_chart(ticker, tf_key="1d"):
             "Volume": "sum",
         }).dropna()
 
-    # حساب RSI قبل القص لضمان دقة القراءة
+    # تحديث آخر شمعة بالسعر اللحظي من Finnhub API إن وجد
+    fh_live = fetch_finnhub_quote(ticker)
+    if fh_live and fh_live.get("price"):
+        live_p = float(fh_live["price"])
+        df.iloc[-1, df.columns.get_loc("Close")] = live_p
+        df.iloc[-1, df.columns.get_loc("High")] = max(float(df["High"].iloc[-1]), live_p)
+        df.iloc[-1, df.columns.get_loc("Low")] = min(float(df["Low"].iloc[-1]), live_p)
+
+    # حساب RSI بعد تحديث السعر اللحظي لضمان دقة القراءة
     df["RSI"] = compute_rsi(df["Close"], 14)
     df = df.tail(cfg["bars"]).copy()
     if len(df) < 15:
@@ -811,7 +819,6 @@ def generate_analysis_chart(ticker, tf_key="1d"):
     price_range = max(price_max - price_min, 1e-6)
     zone_half = price_range * 0.018
 
-    # استخراج مناطق العرض (R) والطلب (S)
     raw_supply = []
     raw_demand = []
     win = 3
@@ -858,14 +865,12 @@ def generate_analysis_chart(ticker, tf_key="1d"):
             end_idx = n - 1
             end_val = p1_val + slope * (end_idx - idx1)
             trendline = (idx1, p1_val, end_idx, end_val)
-            # البحث عن أول إغلاق يخترق خط الاتجاه لأعلى
             for j in range(idx1 + 3, n):
                 line_y = p1_val + slope * (j - idx1)
                 if closes[j] > line_y and closes[j - 1] <= (p1_val + slope * (j - 1 - idx1)):
                     breakout_pt = (j, float(line_y))
                     break
 
-    # إعداد الألوان والتخطيط الداكن (TradingView Dark Mode)
     bg_color = "#131722"
     grid_color = "#2a2e39"
     text_color = "#d1d4dc"
@@ -886,7 +891,6 @@ def generate_analysis_chart(ticker, tf_key="1d"):
             spine.set_color("#363a45")
             spine.set_linewidth(0.8)
 
-    # رسم مناطق المقاومة (أحمر) والدعم (أخضر) بنمط TradingView
     x_zone_start = max(0, int(n * 0.42))
     x_zone_end = n - 0.3
 
@@ -920,7 +924,6 @@ def generate_analysis_chart(ticker, tf_key="1d"):
             bbox=dict(boxstyle="round,pad=0.25", facecolor=up_color, edgecolor="none"), zorder=6
         )
 
-    # رسم الشموع اليابانية
     for i in xs:
         c_col = up_color if closes[i] >= opens[i] else down_color
         ax.plot([i, i], [lows[i], highs[i]], color=c_col, linewidth=1.0, zorder=2)
@@ -928,7 +931,6 @@ def generate_analysis_chart(ticker, tf_key="1d"):
         b_h = max(abs(closes[i] - opens[i]), price_range * 0.004)
         ax.add_patch(Rectangle((i - 0.3, b_low), 0.6, b_h, facecolor=c_col, edgecolor=c_col, zorder=3))
 
-    # رسم خط الاتجاه الهابط + علامة Breakout
     if trendline:
         x1, y1, x2, y2 = trendline
         ax.plot([x1, x2], [y1, y2], color="#ffffff", linestyle="-", linewidth=1.6, zorder=4)
@@ -946,8 +948,7 @@ def generate_analysis_chart(ticker, tf_key="1d"):
                 zorder=5
             )
 
-    # السعر الحالي على المحور
-    ax.axhline(last_close, color="#089981" if chg_val >= 0 else "#f23645", linestyle=":", linewidth=0.8, alpha=0.6)
+    ax.axhline(last_close, color=up_color if chg_val >= 0 else down_color, linestyle=":", linewidth=0.8, alpha=0.6)
     ax.text(
         n + 8.5, last_close, f"{last_close:.2f}",
         va="center", ha="left", fontsize=7.5, color="#ffffff", fontweight="bold",
@@ -955,15 +956,13 @@ def generate_analysis_chart(ticker, tf_key="1d"):
         zorder=7
     )
 
-    # العنوان العلوي بنمط TradingView
-    header_color = up_color if chg_val >= 0 else down_color
+    live_tag = " [LIVE]" if fh_live else ""
     ax.text(
         0.01, 0.96,
-        f"{ticker} · {cfg['label']}   O{last_open:.2f}  H{last_high:.2f}  L{last_low:.2f}  C{last_close:.2f}  {chg_val:+.2f} ({chg_pct:+.2f}%)",
+        f"{ticker} · {cfg['label']}{live_tag}   O{last_open:.2f}  H{last_high:.2f}  L{last_low:.2f}  C{last_close:.2f}  {chg_val:+.2f} ({chg_pct:+.2f}%)",
         transform=ax.transAxes, color=text_color, fontsize=9, fontweight="bold", va="top", ha="left"
     )
 
-    # صندوق التحليل الفني العربي أعلى اليمين
     r1, r2 = resistances[0], resistances[-1]
     s1 = supports[0]
     s2 = supports[1] if len(supports) > 1 else supports[0]
@@ -990,12 +989,10 @@ def generate_analysis_chart(ticker, tf_key="1d"):
     ax.set_xlim(-1, n + 10)
     ax.set_ylim(y_low, y_high)
 
-    # رسم أحجام التداول (Volume)
     vol_colors = [up_color if closes[i] >= opens[i] else down_color for i in xs]
     ax_vol.bar(xs, volumes, color=vol_colors, width=0.6, alpha=0.65, zorder=2)
     ax_vol.set_yticks([])
 
-    # رسم مؤشر RSI (14)
     ax_rsi.plot(xs, rsi_vals, color="#2962ff", linewidth=1.3, zorder=3)
     ax_rsi.axhline(70, color=down_color, linestyle=":", linewidth=0.7, alpha=0.7)
     ax_rsi.axhline(30, color=up_color, linestyle=":", linewidth=0.7, alpha=0.7)
@@ -1221,7 +1218,7 @@ def send_chart_reply(chat_id, ticker, tf_key):
 
     caption = (
         f"📈 <b>{html.escape(ticker)}</b> · الشارت ({meta['tf_ar']}) — نمط TradingView\n"
-        f"الحالة: {meta['status_ar']} | الإغلاق: <code>${meta['close']:.2f}</code>\n"
+        f"الحالة: {meta['status_ar']} | السعر: <code>${meta['close']:.2f}</code>\n"
         f"📐 كسر الترند: <b>{bo_txt}</b> | RSI(14): <code>{meta['rsi']:.1f}</code>\n\n"
         f"{targets_block}\n"
         f"🟢 أقرب دعم (S1): <code>${meta['s1']:.2f}</code>\n"
