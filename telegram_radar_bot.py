@@ -77,13 +77,6 @@ TF_CONFIG = {
     "1wk": {"label": "Weekly", "ar": "أسبوعي", "period": "2y",  "interval": "1wk", "resample": None, "bars": 85},
 }
 
-# --- فواصل خاصة بتحليل AI فقط (ساعة / 4 ساعات / أسبوعي) ---
-AI_MTF_CONFIG = {
-    "1h":  {"label": "1H",     "ar": "ساعة",    "period": "1mo", "interval": "60m", "resample": None},
-    "4h":  {"label": "4H",     "ar": "4 ساعات", "period": "3mo", "interval": "60m", "resample": "4h"},
-    "1wk": {"label": "Weekly", "ar": "أسبوعي",  "period": "2y",  "interval": "1wk", "resample": None},
-}
-
 session = requests.Session()
 retry = Retry(total=2, backoff_factor=0.5, status_forcelist=[429, 500, 502, 503, 504])
 session.mount("https://", HTTPAdapter(max_retries=retry))
@@ -93,7 +86,6 @@ _news_cache = {}
 _sec_cache = {}
 _signal_cache = {}
 _last_stocks_cache = {}
-_gemini_cached_model = None
 
 
 # --- دوال مساعدة ---
@@ -535,49 +527,6 @@ def fetch_sec(ticker):
     return out
 
 
-# --- استخراج هندسة القمم والقيعان ---
-def extract_chart_geometry(df):
-    sub = df.tail(60).copy()
-    highs = sub["High"].values
-    lows = sub["Low"].values
-    dates = [idx.strftime("%Y-%m-%d") for idx in sub.index]
-    n = len(sub)
-    win = 3
-
-    swing_highs = []
-    swing_lows = []
-    for i in range(win, n - win):
-        if highs[i] == max(highs[i - win:i + win + 1]):
-            swing_highs.append((dates[i], round(float(highs[i]), 2), i))
-        if lows[i] == min(lows[i - win:i + win + 1]):
-            swing_lows.append((dates[i], round(float(lows[i]), 2), i))
-
-    def describe_slope(pts, kind):
-        if len(pts) < 2:
-            return f"غير كافية ({kind})"
-        p1, p2 = pts[-2], pts[-1]
-        diff_pct = ((p2[1] - p1[1]) / max(p1[1], 1e-6)) * 100.0
-        if abs(diff_pct) <= 1.8:
-            trend = "أفقية / متساوية"
-        elif diff_pct > 1.8:
-            trend = f"صاعدة (+{diff_pct:.1f}%)"
-        else:
-            trend = f"هابطة ({diff_pct:.1f}%)"
-        return f"{trend} [{p1[0]}: {p1[1]} -> {p2[0]}: {p2[1]}]"
-
-    sh_summary = ", ".join(f"{d}:{v}" for d, v, _ in swing_highs[-5:]) or "لا يوجد"
-    sl_summary = ", ".join(f"{d}:{v}" for d, v, _ in swing_lows[-5:]) or "لا يوجد"
-    high_slope = describe_slope(swing_highs, "قمم")
-    low_slope = describe_slope(swing_lows, "قيعان")
-
-    return (
-        f"- آخر القمم المؤكدة (Swing Highs): {sh_summary}\n"
-        f"- آخر القيعان المؤكدة (Swing Lows): {sl_summary}\n"
-        f"- سلوك خط المقاومة العلوي (آخر قمتين): {high_slope}\n"
-        f"- سلوك خط الدعم السفلي (آخر قاعين): {low_slope}"
-    )
-
-
 # --- حساب RSI بطريقة Wilder المطابقة لـ TradingView ---
 def compute_rsi(series, period=14):
     delta = series.diff()
@@ -585,248 +534,6 @@ def compute_rsi(series, period=14):
     loss = (-delta.clip(upper=0)).ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
     rs = gain / loss.replace(0, np.nan)
     return (100 - (100 / (1 + rs))).fillna(50.0)
-
-
-def get_tf_snapshot(ticker, tf_key):
-    """جلب ملخص سريع لحالة السهم لتحليل AI فقط (ساعة، 4 ساعات، أسبوعي)."""
-    cfg = AI_MTF_CONFIG[tf_key]
-    try:
-        df = yf.Ticker(ticker).history(period=cfg["period"], interval=cfg["interval"])
-        if df is None or df.empty:
-            return None
-        if cfg["resample"]:
-            df = df.resample(cfg["resample"]).agg({
-                "Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"
-            }).dropna()
-        if len(df) < 20:
-            return None
-        ema20 = float(df["Close"].ewm(span=20, adjust=False).mean().iloc[-1])
-        rsi = float(compute_rsi(df["Close"], 14).iloc[-1])
-        close = float(df["Close"].iloc[-1])
-        trend = "صاعد" if close >= ema20 else "هابط"
-        return f"{cfg['ar']} ({cfg['label']}): {trend} | الإغلاق {close:.2f} | EMA20 {ema20:.2f} | RSI {rsi:.1f}"
-    except Exception:
-        return None
-
-
-def compute_5factor_score(ticker):
-    tk = yf.Ticker(ticker)
-    df_d = tk.history(period="6mo", interval="1d")
-    if df_d is None or len(df_d) < 30:
-        return None
-
-    live_p, _ = fetch_true_prepost_price(ticker)
-    if live_p is not None:
-        df_d.iloc[-1, df_d.columns.get_loc("Close")] = live_p
-        df_d.iloc[-1, df_d.columns.get_loc("High")] = max(float(df_d["High"].iloc[-1]), live_p)
-        df_d.iloc[-1, df_d.columns.get_loc("Low")] = min(float(df_d["Low"].iloc[-1]), live_p)
-
-    df_d["EMA20"] = df_d["Close"].ewm(span=20, adjust=False).mean()
-    df_d["EMA50"] = df_d["Close"].ewm(span=50, adjust=False).mean()
-    df_d["RSI"] = compute_rsi(df_d["Close"], 14)
-
-    last = df_d.iloc[-1]
-    close = float(last["Close"])
-    ema20 = float(last["EMA20"])
-    ema50 = float(last["EMA50"])
-    rsi = float(last["RSI"]) if str(last["RSI"]) != "nan" else 50.0
-    vol = float(last["Volume"])
-    avg_vol = float(df_d["Volume"].tail(20).mean()) or 1.0
-    vol_ratio = vol / avg_vol
-
-    buy_trend = (15 if close > ema20 else 0) + (10 if ema20 > ema50 else 0)
-    sell_trend = (15 if close < ema20 else 0) + (10 if ema20 < ema50 else 0)
-
-    if 52 <= rsi <= 72:
-        buy_mom, sell_mom = 20, 0
-    elif rsi > 72:
-        buy_mom, sell_mom = 10, 10
-    elif 28 <= rsi <= 48:
-        buy_mom, sell_mom = 0, 20
-    else:
-        buy_mom, sell_mom = 10, 10
-
-    hi20 = float(df_d["High"].tail(20).max())
-    lo20 = float(df_d["Low"].tail(20).min())
-    rng = max(hi20 - lo20, 1e-6)
-    pos = (close - lo20) / rng
-    buy_str = int(round(pos * 20))
-    sell_str = 20 - buy_str
-
-    is_green = close >= float(last["Open"])
-    vol_pts = min(15, int(vol_ratio * 10))
-    buy_vol = vol_pts if is_green else 0
-    sell_vol = vol_pts if not is_green else 0
-
-    # تقييم الفواصل المتعددة الخاصة بتحليل AI فقط (ساعة، 4 ساعات، أسبوعي)
-    mtf_lines = []
-    for tf_k in ("1h", "4h", "1wk"):
-        snap = get_tf_snapshot(ticker, tf_k)
-        if snap:
-            mtf_lines.append(f"- {snap}")
-    mtf_summary = "\n".join(mtf_lines) if mtf_lines else "- غير متوفر"
-
-    buy_ltf, sell_ltf = 10, 10
-    if mtf_lines:
-        up_count = sum(1 for line in mtf_lines if "صاعد" in line)
-        if up_count >= 2:
-            buy_ltf, sell_ltf = 20, 0
-        elif up_count == 0:
-            buy_ltf, sell_ltf = 0, 20
-
-    buy_score = buy_trend + buy_mom + buy_str + buy_vol + buy_ltf
-    sell_score = sell_trend + sell_mom + sell_str + sell_vol + sell_ltf
-
-    tail30 = df_d.tail(30)
-    candles_text = [
-        f"{idx.strftime('%Y-%m-%d')}: O={row['Open']:.2f} H={row['High']:.2f} L={row['Low']:.2f} C={row['Close']:.2f} V={int(row['Volume'])}"
-        for idx, row in tail30.iterrows()
-    ]
-
-    geometry_text = extract_chart_geometry(df_d)
-
-    if vol_ratio >= 1.5:
-        vol_badge = f"مرتفع ومؤكد ({vol_ratio:.2f}x) ✅"
-    elif vol_ratio >= 1.0:
-        vol_badge = f"متوسط / مقبول ({vol_ratio:.2f}x)"
-    else:
-        vol_badge = f"ضعيف / حذر من اختراق كاذب ({vol_ratio:.2f}x) ⚠️"
-
-    return {
-        "ticker": ticker,
-        "close": close,
-        "ema20": ema20,
-        "ema50": ema50,
-        "rsi": rsi,
-        "vol_ratio": vol_ratio,
-        "vol_badge": vol_badge,
-        "support": lo20,
-        "resistance": hi20,
-        "buy_score": buy_score,
-        "sell_score": sell_score,
-        "geometry": geometry_text,
-        "mtf_summary": mtf_summary,
-        "candles_30": "\n".join(candles_text),
-    }
-
-
-def get_available_gemini_models():
-    global _gemini_cached_model
-    if _gemini_cached_model:
-        return [_gemini_cached_model]
-
-    url = f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_API_KEY}"
-    try:
-        r = requests.get(url, timeout=10)
-        if r.status_code == 200:
-            models = r.json().get("models", [])
-            valid = []
-            for m in models:
-                methods = m.get("supportedGenerationMethods", [])
-                name = m.get("name", "").replace("models/", "")
-                if "generateContent" in methods and name:
-                    valid.append(name)
-            valid.sort(key=lambda x: (0 if "flash" in x else 1, 0 if "2." in x else 1, x))
-            if valid:
-                print(f"✅ Available Gemini models: {valid[:5]}", flush=True)
-                return valid
-    except Exception as e:
-        print(f"⚠️ Failed to list Gemini models: {e}", flush=True)
-
-    return [GEMINI_MODEL, "gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
-
-
-def ask_gemini_analysis(data):
-    global _gemini_cached_model
-    if not GEMINI_API_KEY:
-        return (
-            "⚠️ لم يتم ضبط <code>GEMINI_API_KEY</code> في Secrets بعد.\n"
-            f"• <b>القرار المبدئي:</b> {'شراء' if data['buy_score'] >= 70 else ('بيع' if data['sell_score'] >= 70 else 'انتظار')}"
-        )
-
-    prompt = f"""أنت محلل فني كمي محترف للسوق الأمريكي. حلل السهم {data['ticker']} بناءً على البيانات الرقمية والفواصل المتعددة التالية (بدون أي توصية مالية مضمونة):
-
-البيانات الرقمية (اليومي):
-- السعر الحالي: {data['close']:.2f}
-- EMA20: {data['ema20']:.2f} | EMA50: {data['ema50']:.2f}
-- RSI14: {data['rsi']:.1f}
-- نسبة الحجم إلى المتوسط: {data['vol_ratio']:.2f}x ({data['vol_badge']})
-- الدعم (20 يوم): {data['support']:.2f} | المقاومة (20 يوم): {data['resistance']:.2f}
-- تقييم الشراء (0-100): {data['buy_score']} | تقييم البيع (0-100): {data['sell_score']}
-
-تحليل الفواصل الزمنية المتعددة (ساعة / 4 ساعات / أسبوعي):
-{data['mtf_summary']}
-
-هندسة القمم والقيعان المؤكدة:
-{data['geometry']}
-
-أجب باللغة العربية وباختصار شديد ومنظم بنفس شكل التحليل الاحترافي التالي فقط:
-الاتجاه العام: (مثلاً: ارتداد صاعد بعد كسر خط الاتجاه الهابط / اتجاه هابط...)
-توافق الفواصل (ساعة / 4 ساعات / أسبوعي): (ملخص سطر واحد لتوافق الفواصل الثلاثة)
-فوق {data['close']:.2f}: قد يمتد إلى (هدف 1) ثم (هدف 2)
-تحت (أقرب دعم): قد يختبر (دعم 2) ثم (دعم 3)
-الرؤية: (إيجابية في حال الاستقرار فوق... / سلبية تحت...)
-القرار: (شراء / بيع / انتظار)"""
-
-    models_to_try = get_available_gemini_models()
-    payload = {"contents": [{"parts": [{"text": prompt}]}]}
-    last_err = ""
-
-    for model_name in models_to_try[:5]:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
-        try:
-            r = requests.post(url, json=payload, timeout=25)
-            if r.status_code == 200:
-                _gemini_cached_model = model_name
-                res_json = r.json()
-                return html.escape(res_json["candidates"][0]["content"]["parts"][0]["text"].strip())
-            last_err = f"{model_name}: {r.status_code}"
-        except Exception as e:
-            last_err = str(e)
-
-    return f"⚠️ تعذر الاتصال بـ Gemini ({last_err})."
-
-
-def send_ai_decision(chat_id, ticker):
-    tg_post("sendMessage", {
-        "chat_id": chat_id,
-        "text": f"⏳ جاري تحليل <b>{html.escape(ticker)}</b> على فواصل (ساعة / 4 ساعات / يومي / أسبوعي) واستشارة الذكاء الاصطناعي...",
-        "parse_mode": "HTML",
-    })
-    data = compute_5factor_score(ticker)
-    if not data:
-        tg_post("sendMessage", {
-            "chat_id": chat_id,
-            "text": f"⚠️ لا توجد بيانات كافية لتحليل <b>{html.escape(ticker)}</b>.",
-            "parse_mode": "HTML",
-        })
-        return
-
-    ai_text = ask_gemini_analysis(data)
-    buy_s = data["buy_score"]
-    sell_s = data["sell_score"]
-    badge = "🟢 إشارة قوية" if buy_s >= 70 else ("🔴 سلبية قوية" if sell_s >= 70 else "🟡 حياد / انتظار")
-
-    msg = (
-        f"🤖 <b>التحليل الكمي متعدد الفواصل لسهم {html.escape(ticker)}</b>\n"
-        f"الحالة: <b>{badge}</b>\n\n"
-        f"📊 <b>التقييم من 100 (5 عوامل):</b>\n"
-        f"• الشراء: <code>{buy_s}/100</code> | البيع: <code>{sell_s}/100</code>\n"
-        f"• السعر: <code>${data['close']:.2f}</code> | RSI: <code>{data['rsi']:.1f}</code>\n"
-        f"• مصداقية الحجم: <b>{html.escape(data['vol_badge'])}</b>\n\n"
-        f"{ai_text}\n\n"
-        f"⚠️ <i>تحليل آلي رقمي فقط، ليست توصية شراء أو بيع.</i>"
-    )
-    kb = {
-        "inline_keyboard": [
-            [
-                {"text": "📊 الشارت اليومي", "callback_data": f"cht:{ticker}:1d"},
-                {"text": "15 دقيقة", "callback_data": f"cht:{ticker}:15m"},
-            ],
-            [{"text": "🔙 بطاقة السهم", "callback_data": f"stk:{ticker}:ta_topgainers"}],
-        ]
-    }
-    tg_post("sendMessage", {"chat_id": chat_id, "text": msg, "parse_mode": "HTML", "reply_markup": kb})
 
 
 # --- توليد الشارت باللون الأسود الفحمي مطابق للصورة المرجعية ---
@@ -1029,7 +736,7 @@ def generate_analysis_chart(ticker, tf_key="1d"):
 
     step = max(1, n // 7)
     tick_idx = xs[::step]
-    fmt = "%m/%d %H:%M" if tf_key in ("15m", "2h") else "%d %b"
+    fmt = "%m/%d %H:%M" if tf_key in ("15m", "2h") or "1H" in cfg["label"] or "4H" in cfg["label"] else "%d %b"
     ax_rsi.set_xticks(tick_idx)
     ax_rsi.set_xticklabels([df.index[i].strftime(fmt) for i in tick_idx], color=text_color, fontsize=8)
 
@@ -1055,6 +762,63 @@ def generate_analysis_chart(ticker, tf_key="1d"):
     }
 
 
+# --- إرسال شارتات AI باللون الأسود (ساعة + 4 ساعات + أسبوعي) بدون أي نص خارج الصورة ---
+def send_ai_decision(chat_id, ticker):
+    wait_msg = tg_post("sendMessage", {
+        "chat_id": chat_id,
+        "text": f"⏳ جاري رسم شارتات التحليل لسهم <b>{html.escape(ticker)}</b>...",
+        "parse_mode": "HTML",
+    })
+    wait_id = wait_msg.get("result", {}).get("message_id")
+
+    ai_tfs = [
+        {"label": "1H",     "period": "1mo", "interval": "60m", "resample": None, "bars": 85},
+        {"label": "4H",     "period": "3mo", "interval": "60m", "resample": "4h", "bars": 85},
+        {"label": "Weekly", "period": "2y",  "interval": "1wk", "resample": None, "bars": 85},
+    ]
+
+    sent_any = False
+    for i, cfg in enumerate(ai_tfs):
+        temp_key = f"_ai_{cfg['label']}"
+        TF_CONFIG[temp_key] = {
+            "label": cfg["label"],
+            "ar": cfg["label"],
+            "period": cfg["period"],
+            "interval": cfg["interval"],
+            "resample": cfg["resample"],
+            "bars": cfg["bars"],
+        }
+        buf, _ = generate_analysis_chart(ticker, temp_key)
+        TF_CONFIG.pop(temp_key, None)
+
+        if buf:
+            sent_any = True
+            kb = None
+            if i == len(ai_tfs) - 1:
+                kb = {
+                    "inline_keyboard": [
+                        [
+                            {"text": "15د", "callback_data": f"cht:{ticker}:15m"},
+                            {"text": "ساعتين", "callback_data": f"cht:{ticker}:2h"},
+                            {"text": "يومي", "callback_data": f"cht:{ticker}:1d"},
+                            {"text": "أسبوعي", "callback_data": f"cht:{ticker}:1wk"},
+                        ],
+                        [{"text": "🔙 بطاقة السهم", "callback_data": f"stk:{ticker}:ta_topgainers"}],
+                    ]
+                }
+            tg_send_photo(chat_id, buf, caption="", reply_markup=kb)
+
+    if wait_id:
+        tg_post("deleteMessage", {"chat_id": chat_id, "message_id": wait_id})
+
+    if not sent_any:
+        tg_post("sendMessage", {
+            "chat_id": chat_id,
+            "text": f"⚠️ تعذر رسم شارتات <b>{html.escape(ticker)}</b> حالياً.",
+            "parse_mode": "HTML",
+        })
+
+
 # --- واجهات تلغرام التفاعلية ---
 def tg_post(method, payload):
     try:
@@ -1069,14 +833,13 @@ def tg_post(method, payload):
         return {}
 
 
-def tg_send_photo(chat_id, photo_buf, caption, reply_markup=None):
+def tg_send_photo(chat_id, photo_buf, caption="", reply_markup=None):
     try:
         files = {"photo": ("chart.png", photo_buf, "image/png")}
-        data = {
-            "chat_id": chat_id,
-            "caption": caption,
-            "parse_mode": "HTML",
-        }
+        data = {"chat_id": chat_id}
+        if caption:
+            data["caption"] = caption
+            data["parse_mode"] = "HTML"
         if reply_markup:
             data["reply_markup"] = json.dumps(reply_markup)
         return requests.post(f"{TG_API}/sendPhoto", data=data, files=files, timeout=25).json()
@@ -1170,7 +933,7 @@ def show_stock_card(chat_id, message_id, ticker, back_sig="ta_topgainers", edit=
     )
     kb = {
         "inline_keyboard": [
-            [{"text": "🤖 تحليل AI + النماذج الفنية", "callback_data": f"ai:{ticker}"}],
+            [{"text": "🤖 تحليل AI (شارتات فقط)", "callback_data": f"ai:{ticker}"}],
             [
                 {"text": "15 دقيقة", "callback_data": f"cht:{ticker}:15m"},
                 {"text": "ساعتين", "callback_data": f"cht:{ticker}:2h"},
@@ -1237,7 +1000,7 @@ def send_chart_reply(chat_id, ticker, tf_key):
     )
     kb = {
         "inline_keyboard": [
-            [{"text": "🤖 تحليل AI + النماذج الفنية", "callback_data": f"ai:{ticker}"}],
+            [{"text": "🤖 تحليل AI (شارتات فقط)", "callback_data": f"ai:{ticker}"}],
             [
                 {"text": "15د", "callback_data": f"cht:{ticker}:15m"},
                 {"text": "ساعتين", "callback_data": f"cht:{ticker}:2h"},
@@ -1251,7 +1014,7 @@ def send_chart_reply(chat_id, ticker, tf_key):
 
 
 def run_bot():
-    print("🤖 جاري تشغيل بوت رادار الأسهم التفاعلي + AI متعدد الفواصل + PrePost Live...", flush=True)
+    print("🤖 جاري تشغيل بوت رادار الأسهم التفاعلي + شارتات AI السوداء...", flush=True)
     tg_post("deleteWebhook", {"drop_pending_updates": False})
 
     if CHAT_ID:
@@ -1259,7 +1022,7 @@ def run_bot():
         tg_post("sendMessage", {
             "chat_id": CHAT_ID,
             "text": (
-                "🟢 <b>تم تشغيل بوت الرادار التفاعلي + محلل AI متعدد الفواصل بنجاح!</b>\n"
+                "🟢 <b>تم تشغيل بوت الرادار التفاعلي + شارتات AI السوداء بنجاح!</b>\n"
                 f"📡 السعر اللحظي: <code>Yahoo Pre/After + Finnhub ({fh_status})</code>\n"
                 "يمكنك اختيار إشارة أو كتابة رمز أي سهم مباشرة."
             ),
