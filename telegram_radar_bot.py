@@ -10,10 +10,20 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 import yfinance as yf
+import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.patches import Rectangle
+from matplotlib.patches import Rectangle, FancyBboxPatch
+
+try:
+    import arabic_reshaper
+    from bidi.algorithm import get_display
+    def ar(text):
+        return get_display(arabic_reshaper.reshape(str(text)))
+except ImportError:
+    def ar(text):
+        return str(text)
 
 try:
     import cloudscraper
@@ -249,7 +259,7 @@ class FinvizNewsParser(HTMLParser):
             self.buf.append(data)
 
 
-# --- جلب الأسهم المتحركة (Finviz أولاً عبر cloudscraper + بديل Yahoo) ---
+# --- جلب الأسهم المتحركة ---
 def fetch_yahoo_fallback(signal, limit=12):
     yf_map = {
         "ta_topgainers": "day_gainers",
@@ -349,7 +359,6 @@ def fetch_finviz(signal, limit=12):
 
 
 def get_stock_info_fallback(ticker):
-    # 1. الأولوية لـ Finnhub للسعر اللحظي السريع
     fh = fetch_finnhub_quote(ticker)
     cached = _last_stocks_cache.get(ticker, {})
     if fh:
@@ -365,11 +374,9 @@ def get_stock_info_fallback(ticker):
         _last_stocks_cache[ticker] = item
         return item
 
-    # 2. الكاش المحلي
     if ticker in _last_stocks_cache:
         return _last_stocks_cache[ticker]
 
-    # 3. بديل yfinance
     try:
         tk = yf.Ticker(ticker)
         hist = tk.history(period="5d", interval="1d")
@@ -400,13 +407,11 @@ def fetch_news(ticker):
     if ticker in _news_cache and now - _news_cache[ticker][0] < 900:
         return _news_cache[ticker][1]
 
-    # 1. الأولوية لأخبار Finnhub الرسمية
     fh_news = fetch_finnhub_news(ticker)
     if fh_news:
         _news_cache[ticker] = (now, fh_news)
         return fh_news
 
-    # 2. بديل Finviz
     news = "لا يوجد خبر حديث"
     try:
         client = _scraper if _scraper else requests
@@ -472,7 +477,7 @@ def fetch_sec(ticker):
     return out
 
 
-# --- استخراج هندسة القمم والقيعان للنماذج الفنية ---
+# --- استخراج هندسة القمم والقيعان ---
 def extract_chart_geometry(df):
     sub = df.tail(60).copy()
     highs = sub["High"].values
@@ -515,13 +520,13 @@ def extract_chart_geometry(df):
     )
 
 
-# --- محرك التقييم الرقمي للـ 5 عوامل (0-100) + تحليل Gemini ---
+# --- حساب RSI بطريقة Wilder المطابقة لـ TradingView ---
 def compute_rsi(series, period=14):
     delta = series.diff()
-    gain = delta.clip(lower=0).rolling(period).mean()
-    loss = (-delta.clip(upper=0)).rolling(period).mean()
-    rs = gain / loss.replace(0, 1e-9)
-    return 100 - (100 / (1 + rs))
+    gain = delta.clip(lower=0).ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
+    loss = (-delta.clip(upper=0)).ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
+    rs = gain / loss.replace(0, np.nan)
+    return (100 - (100 / (1 + rs))).fillna(50.0)
 
 
 def compute_5factor_score(ticker):
@@ -753,12 +758,12 @@ def send_ai_decision(chat_id, ticker):
     tg_post("sendMessage", {"chat_id": chat_id, "text": msg, "parse_mode": "HTML", "reply_markup": kb})
 
 
-# --- توليد الشارت الأبيض النظيف (مناطق العرض والطلب + أهداف مرنة + وقف خسارة منطقي + R/R) ---
+# --- توليد الشارت الاحترافي الداكن مطابق للصورة المرجعية (TradingView Style + R/S + Trendline + Breakout + Volume + RSI) ---
 TF_CONFIG = {
-    "15m": {"label": "15m", "ar": "15 دقيقة", "period": "5d", "interval": "15m", "resample": None, "bars": 70},
-    "2h":  {"label": "2H",  "ar": "ساعتين",   "period": "30d", "interval": "60m", "resample": "2h", "bars": 70},
-    "1d":  {"label": "Daily", "ar": "يومي",   "period": "6mo", "interval": "1d", "resample": None, "bars": 75},
-    "1wk": {"label": "Weekly", "ar": "أسبوعي", "period": "2y",  "interval": "1wk", "resample": None, "bars": 75},
+    "15m": {"label": "15m", "ar": "15 دقيقة", "period": "5d", "interval": "15m", "resample": None, "bars": 80},
+    "2h":  {"label": "2H",  "ar": "ساعتين",   "period": "30d", "interval": "60m", "resample": "2h", "bars": 80},
+    "1d":  {"label": "Daily", "ar": "يومي",   "period": "6mo", "interval": "1d", "resample": None, "bars": 85},
+    "1wk": {"label": "Weekly", "ar": "أسبوعي", "period": "2y",  "interval": "1wk", "resample": None, "bars": 85},
 }
 
 
@@ -777,6 +782,8 @@ def generate_analysis_chart(ticker, tf_key="1d"):
             "Volume": "sum",
         }).dropna()
 
+    # حساب RSI قبل القص لضمان دقة القراءة
+    df["RSI"] = compute_rsi(df["Close"], 14)
     df = df.tail(cfg["bars"]).copy()
     if len(df) < 15:
         return None, None
@@ -785,15 +792,26 @@ def generate_analysis_chart(ticker, tf_key="1d"):
     highs = df["High"].values
     lows = df["Low"].values
     closes = df["Close"].values
+    volumes = df["Volume"].values
+    rsi_vals = df["RSI"].values
     n = len(df)
     xs = list(range(n))
 
     last_close = float(closes[-1])
+    last_open = float(opens[-1])
+    last_high = float(highs[-1])
+    last_low = float(lows[-1])
+    prev_close = float(closes[-2]) if n >= 2 else last_close
+    chg_val = last_close - prev_close
+    chg_pct = (chg_val / prev_close * 100.0) if prev_close else 0.0
+    last_rsi = float(rsi_vals[-1])
+
     price_max = float(highs.max())
     price_min = float(lows.min())
     price_range = max(price_max - price_min, 1e-6)
-    zone_half = price_range * 0.012
+    zone_half = price_range * 0.018
 
+    # استخراج مناطق العرض (R) والطلب (S)
     raw_supply = []
     raw_demand = []
     win = 3
@@ -803,111 +821,231 @@ def generate_analysis_chart(ticker, tf_key="1d"):
         if lows[i] == min(lows[i - win:i + win + 1]):
             raw_demand.append(float(lows[i]))
 
-    def merge_levels(levels, min_gap):
-        levels = sorted(levels, reverse=True)
+    def merge_levels(levels, min_gap, desc=True):
+        levels = sorted(levels, reverse=desc)
         merged = []
         for lv in levels:
             if not merged or abs(merged[-1] - lv) >= min_gap:
                 merged.append(lv)
         return merged
 
-    min_gap = price_range * 0.045
-    supply_zones = merge_levels([lv for lv in raw_supply if lv >= last_close * 0.99], min_gap)[:6]
-    demand_zones = merge_levels([lv for lv in raw_demand if lv <= last_close * 1.01], min_gap)[:4]
+    min_gap = price_range * 0.065
+    resistances = merge_levels([lv for lv in raw_supply if lv > last_close * 1.005], min_gap, desc=False)[:2]
+    supports = merge_levels([lv for lv in raw_demand if lv < last_close * 0.995], min_gap, desc=True)[:3]
 
-    if not supply_zones:
-        supply_zones = [price_max, (price_max + last_close) / 2.0]
-    if not demand_zones:
-        demand_zones = [price_min]
+    if not resistances:
+        step = max(price_range * 0.12, last_close * 0.02)
+        resistances = [round(last_close + step, 2), round(last_close + step * 2, 2)]
+    elif len(resistances) == 1:
+        step = max(price_range * 0.12, last_close * 0.02)
+        resistances.append(round(resistances[0] + step, 2))
 
-    targets = sorted([lv for lv in supply_zones if lv > last_close * 1.002])
-    is_extension = False
-    if not targets:
-        step = max(price_range * 0.25, last_close * 0.015)
-        targets = [round(last_close + step, 2)]
-        is_extension = True
+    if not supports:
+        supports = [round(price_min, 2)]
 
-    near_demands = [lv for lv in demand_zones if lv < last_close * 0.97]
-    base_demand = max(near_demands) if near_demands else max(demand_zones)
-    sl1 = base_demand - price_range * 0.015
-    sl2 = base_demand - price_range * 0.032
-    sl3 = base_demand - price_range * 0.050
+    # حساب خط الاتجاه الهابط تلقائياً + نقطة الاختراق (Breakout)
+    trendline = None
+    breakout_pt = None
+    idx1 = int(np.argmax(highs))
+    p1_val = float(highs[idx1])
+    search_end = int(n * 0.88)
+    if idx1 + 4 < search_end:
+        slopes = [(float(highs[j]) - p1_val) / (j - idx1) for j in range(idx1 + 3, search_end)]
+        neg_indices = [k for k, s in enumerate(slopes) if s < 0]
+        if neg_indices:
+            best_k = max(neg_indices, key=lambda k: slopes[k])
+            slope = slopes[best_k]
+            end_idx = n - 1
+            end_val = p1_val + slope * (end_idx - idx1)
+            trendline = (idx1, p1_val, end_idx, end_val)
+            # البحث عن أول إغلاق يخترق خط الاتجاه لأعلى
+            for j in range(idx1 + 3, n):
+                line_y = p1_val + slope * (j - idx1)
+                if closes[j] > line_y and closes[j - 1] <= (p1_val + slope * (j - 1 - idx1)):
+                    breakout_pt = (j, float(line_y))
+                    break
 
-    risk = max(last_close - sl1, 0.01)
-    reward_max = max(targets[-1] - last_close, 0.0)
-    rr_ratio = reward_max / risk
-    risk_pct = (risk / last_close) * 100.0
+    # إعداد الألوان والتخطيط الداكن (TradingView Dark Mode)
+    bg_color = "#131722"
+    grid_color = "#2a2e39"
+    text_color = "#d1d4dc"
+    up_color = "#089981"
+    down_color = "#f23645"
 
-    fig, ax = plt.subplots(figsize=(10.5, 5.6), dpi=150)
-    fig.patch.set_facecolor("#ffffff")
-    ax.set_facecolor("#ffffff")
+    fig, (ax, ax_vol, ax_rsi) = plt.subplots(
+        3, 1, figsize=(12.0, 6.8), dpi=150, sharex=True,
+        gridspec_kw={"height_ratios": [4.2, 0.9, 1.3], "hspace": 0.06}
+    )
+    fig.patch.set_facecolor(bg_color)
+    for a in (ax, ax_vol, ax_rsi):
+        a.set_facecolor(bg_color)
+        a.grid(color=grid_color, linestyle="-", linewidth=0.5, alpha=0.7, zorder=0)
+        a.tick_params(axis="y", colors=text_color, labelsize=8)
+        a.yaxis.tick_right()
+        for spine in a.spines.values():
+            spine.set_color("#363a45")
+            spine.set_linewidth(0.8)
 
-    for idx, lv in enumerate(supply_zones):
-        lbl = "Supply" if idx == 0 else None
-        ax.axhspan(lv - zone_half, lv + zone_half, color="#f28b82", alpha=0.35, lw=0, zorder=0, label=lbl)
-        ax.text(n + 0.6, lv, f"{lv:.2f}", va="center", ha="left", fontsize=7.5, color="#991b1b", fontweight="bold")
+    # رسم مناطق المقاومة (أحمر) والدعم (أخضر) بنمط TradingView
+    x_zone_start = max(0, int(n * 0.42))
+    x_zone_end = n - 0.3
 
-    for idx, lv in enumerate(demand_zones):
-        lbl = "Demand" if idx == 0 else None
-        ax.axhspan(lv - zone_half, lv + zone_half, color="#86efac", alpha=0.38, lw=0, zorder=0, label=lbl)
-        ax.text(n + 0.6, lv, f"{lv:.2f}", va="center", ha="left", fontsize=7.5, color="#166534", fontweight="bold")
-
-    ax.axhline(sl1, color="#f59e0b", linestyle="--", linewidth=0.9, zorder=1, label="Stop Loss")
-    ax.axhline(sl2, color="#d97706", linestyle="--", linewidth=0.9, zorder=1)
-    ax.axhline(sl3, color="#b45309", linestyle="--", linewidth=0.9, zorder=1)
-    ax.text(n + 0.6, sl1, f"{sl1:.2f} (SL1)", va="center", ha="left", fontsize=7, color="#d97706", fontweight="bold")
-    ax.text(n + 0.6, sl2, f"{sl2:.2f} (SL2)", va="center", ha="left", fontsize=7, color="#b45309", fontweight="bold")
-    ax.text(n + 0.6, sl3, f"{sl3:.2f} (SL3)", va="center", ha="left", fontsize=7, color="#92400e", fontweight="bold")
-
-    for i in xs:
-        c_color = "#22c55e" if closes[i] >= opens[i] else "#ef4444"
-        ax.plot([i, i], [lows[i], highs[i]], color=c_color, linewidth=1.0, zorder=2)
-        body_low = min(opens[i], closes[i])
-        body_h = max(abs(closes[i] - opens[i]), price_range * 0.004)
-        rect = Rectangle((i - 0.3, body_low), 0.6, body_h, facecolor=c_color, edgecolor=c_color, zorder=3)
+    for lv in resistances:
+        ax.plot([0, n + 2], [lv, lv], color=down_color, linestyle="--", linewidth=0.9, alpha=0.85, zorder=1)
+        rect = Rectangle(
+            (x_zone_start, lv - zone_half),
+            x_zone_end - x_zone_start,
+            zone_half * 2,
+            facecolor=down_color, edgecolor=down_color, alpha=0.18, linewidth=1.1, zorder=1
+        )
         ax.add_patch(rect)
+        ax.text(
+            n + 1.0, lv, f" R {lv:.2f} ",
+            va="center", ha="left", fontsize=8, color="#ffffff", fontweight="bold",
+            bbox=dict(boxstyle="round,pad=0.25", facecolor=down_color, edgecolor="none"), zorder=6
+        )
 
-    y_low = min(price_min, sl3) - price_range * 0.03
-    y_high = max(price_max, targets[-1]) + price_range * 0.04
+    for lv in supports:
+        ax.plot([0, n + 2], [lv, lv], color=up_color, linestyle="--", linewidth=0.9, alpha=0.85, zorder=1)
+        rect = Rectangle(
+            (x_zone_start, lv - zone_half),
+            x_zone_end - x_zone_start,
+            zone_half * 2,
+            facecolor=up_color, edgecolor=up_color, alpha=0.18, linewidth=1.1, zorder=1
+        )
+        ax.add_patch(rect)
+        ax.text(
+            n + 1.0, lv, f" S {lv:.2f} ",
+            va="center", ha="left", fontsize=8, color="#ffffff", fontweight="bold",
+            bbox=dict(boxstyle="round,pad=0.25", facecolor=up_color, edgecolor="none"), zorder=6
+        )
+
+    # رسم الشموع اليابانية
+    for i in xs:
+        c_col = up_color if closes[i] >= opens[i] else down_color
+        ax.plot([i, i], [lows[i], highs[i]], color=c_col, linewidth=1.0, zorder=2)
+        b_low = min(opens[i], closes[i])
+        b_h = max(abs(closes[i] - opens[i]), price_range * 0.004)
+        ax.add_patch(Rectangle((i - 0.3, b_low), 0.6, b_h, facecolor=c_col, edgecolor=c_col, zorder=3))
+
+    # رسم خط الاتجاه الهابط + علامة Breakout
+    if trendline:
+        x1, y1, x2, y2 = trendline
+        ax.plot([x1, x2], [y1, y2], color="#ffffff", linestyle="-", linewidth=1.6, zorder=4)
+        if breakout_pt:
+            bx, by = breakout_pt
+            ax.annotate(
+                "Breakout",
+                xy=(bx, by),
+                xytext=(bx + 3.0, by),
+                color="#e5e7eb",
+                fontsize=7.5,
+                fontweight="bold",
+                va="center",
+                arrowprops=dict(arrowstyle="->", color="#e5e7eb", lw=1.0),
+                zorder=5
+            )
+
+    # السعر الحالي على المحور
+    ax.axhline(last_close, color="#089981" if chg_val >= 0 else "#f23645", linestyle=":", linewidth=0.8, alpha=0.6)
+    ax.text(
+        n + 8.5, last_close, f"{last_close:.2f}",
+        va="center", ha="left", fontsize=7.5, color="#ffffff", fontweight="bold",
+        bbox=dict(boxstyle="square,pad=0.18", facecolor=up_color if chg_val >= 0 else down_color, edgecolor="none"),
+        zorder=7
+    )
+
+    # العنوان العلوي بنمط TradingView
+    header_color = up_color if chg_val >= 0 else down_color
+    ax.text(
+        0.01, 0.96,
+        f"{ticker} · {cfg['label']}   O{last_open:.2f}  H{last_high:.2f}  L{last_low:.2f}  C{last_close:.2f}  {chg_val:+.2f} ({chg_pct:+.2f}%)",
+        transform=ax.transAxes, color=text_color, fontsize=9, fontweight="bold", va="top", ha="left"
+    )
+
+    # صندوق التحليل الفني العربي أعلى اليمين
+    r1, r2 = resistances[0], resistances[-1]
+    s1 = supports[0]
+    s2 = supports[1] if len(supports) > 1 else supports[0]
+    trend_txt = "ارتداد صاعد بعد كسر الترند الهابط" if breakout_pt else ("اتجاه صاعد فوق الدعم" if last_close >= s1 else "اتجاه هابط تحت المقاومة")
+
+    box_lines = [
+        ar(f"تحليل سهم {ticker}"),
+        ar(f"الاتجاه العام: {trend_txt}"),
+        ar(f"فوق {last_close:.2f} قد يمتد إلى {r1:.2f} ثم {r2:.2f}"),
+        ar(f"تحت {s1:.2f} قد يختبر {s2:.2f}"),
+        ar("الأحمر: مقاومة | الأخضر: دعم"),
+    ]
+    box_text = "\n".join(box_lines)
+    ax.text(
+        0.97, 0.95, box_text,
+        transform=ax.transAxes, color="#e5e7eb", fontsize=8.5, va="top", ha="right",
+        linespacing=1.55,
+        bbox=dict(boxstyle="round,pad=0.6", facecolor="#1e222d", edgecolor="#363a45", alpha=0.92, linewidth=1.0),
+        zorder=8
+    )
+
+    y_low = min(price_min, min(supports)) - price_range * 0.08
+    y_high = max(price_max, max(resistances)) + price_range * 0.14
     ax.set_xlim(-1, n + 10)
     ax.set_ylim(y_low, y_high)
 
-    ax.set_title(f"{ticker} - {cfg['label']} ({cfg['period'].upper()})", color="#111827", fontsize=12, fontweight="bold", pad=10)
-    ax.grid(color="#e5e7eb", linestyle="-", linewidth=0.6, alpha=0.9)
-    ax.tick_params(axis="y", colors="#374151", labelsize=8.5)
-    ax.tick_params(axis="x", colors="#374151", labelsize=8)
+    # رسم أحجام التداول (Volume)
+    vol_colors = [up_color if closes[i] >= opens[i] else down_color for i in xs]
+    ax_vol.bar(xs, volumes, color=vol_colors, width=0.6, alpha=0.65, zorder=2)
+    ax_vol.set_yticks([])
 
-    step = max(1, n // 6)
+    # رسم مؤشر RSI (14)
+    ax_rsi.plot(xs, rsi_vals, color="#2962ff", linewidth=1.3, zorder=3)
+    ax_rsi.axhline(70, color=down_color, linestyle=":", linewidth=0.7, alpha=0.7)
+    ax_rsi.axhline(30, color=up_color, linestyle=":", linewidth=0.7, alpha=0.7)
+    ax_rsi.fill_between(xs, 30, 70, color="#2962ff", alpha=0.07, zorder=1)
+    ax_rsi.set_ylim(0, 100)
+    ax_rsi.set_yticks([25, 50, 75])
+    ax_rsi.text(
+        0.01, 0.88, f"RSI (14)  {last_rsi:.2f}",
+        transform=ax_rsi.transAxes, color="#60a5fa", fontsize=8, fontweight="bold", va="top", ha="left"
+    )
+    ax_rsi.text(
+        n + 8.5, last_rsi, f"{last_rsi:.2f}",
+        va="center", ha="left", fontsize=7.2, color="#ffffff", fontweight="bold",
+        bbox=dict(boxstyle="square,pad=0.15", facecolor="#2962ff", edgecolor="none")
+    )
+
+    step = max(1, n // 7)
     tick_idx = xs[::step]
-    fmt = "%m-%d %H:%M" if tf_key in ("15m", "2h") else "%d %b"
-    ax.set_xticks(tick_idx)
-    ax.set_xticklabels([df.index[i].strftime(fmt) for i in tick_idx], rotation=0)
+    fmt = "%m/%d %H:%M" if tf_key in ("15m", "2h") else "%d %b"
+    ax_rsi.set_xticks(tick_idx)
+    ax_rsi.set_xticklabels([df.index[i].strftime(fmt) for i in tick_idx], color=text_color, fontsize=8)
 
-    for spine in ax.spines.values():
-        spine.set_color("#9ca3af")
-        spine.set_linewidth(0.8)
-
-    ax.legend(loc="upper left", facecolor="#ffffff", edgecolor="#e5e7eb", labelcolor="#1f2937", fontsize=8, framealpha=0.95)
-    plt.tight_layout()
+    plt.subplots_adjust(left=0.03, right=0.89, top=0.95, bottom=0.06, hspace=0.06)
 
     buf = io.BytesIO()
-    fig.savefig(buf, format="png", facecolor="#ffffff")
+    fig.savefig(buf, format="png", facecolor=bg_color)
     plt.close(fig)
     buf.seek(0)
 
     ema20 = float(df["Close"].ewm(span=20, adjust=False).mean().iloc[-1])
     status_ar = "إيجابي 🟢" if last_close >= ema20 else "سلبي 🔴"
 
+    sl1 = round(s1 - price_range * 0.025, 2)
+    risk = max(last_close - sl1, 0.01)
+    reward_max = max(r2 - last_close, 0.0)
+    rr_ratio = reward_max / risk
+    risk_pct = (risk / last_close) * 100.0
+
     meta = {
         "close": last_close,
         "status_ar": status_ar,
-        "targets": targets,
-        "is_extension": is_extension,
-        "s1": max(demand_zones),
+        "targets": resistances,
+        "is_extension": False,
+        "s1": s1,
         "s2": sl1,
         "rr_ratio": rr_ratio,
         "risk_pct": risk_pct,
         "tf_ar": cfg["ar"],
+        "rsi": last_rsi,
+        "breakout": breakout_pt is not None,
     }
     return buf, meta
 
@@ -1068,10 +1206,7 @@ def send_chart_reply(chat_id, ticker, tf_key):
         })
         return
 
-    target_lines = []
-    for i, tp in enumerate(meta["targets"], start=1):
-        label = "هدف امتداد (اختراق قمة)" if meta.get("is_extension") else f"الهدف {i} (TP{i})"
-        target_lines.append(f"🎯 {label}: <code>${tp:.2f}</code>")
+    target_lines = [f"🔴 مقاومة {i} (R{i}): <code>${tp:.2f}</code>" for i, tp in enumerate(meta["targets"], start=1)]
     targets_block = "\n".join(target_lines)
 
     rr = meta.get("rr_ratio", 0.0)
@@ -1082,11 +1217,14 @@ def send_chart_reply(chat_id, ticker, tf_key):
     else:
         rr_badge = f"🔴 غير مجزية (1:{rr:.1f} — يُفضّل الانتظار)"
 
+    bo_txt = "نعم (تم كسر الترند الهابط) 🚀" if meta.get("breakout") else "لا (داخل النطاق / ترند قائم)"
+
     caption = (
-        f"📈 <b>{html.escape(ticker)}</b> · الشارت ({meta['tf_ar']}) ومناطق العرض والطلب\n"
-        f"الحالة: {meta['status_ar']} | الإغلاق: <code>${meta['close']:.2f}</code>\n\n"
+        f"📈 <b>{html.escape(ticker)}</b> · الشارت ({meta['tf_ar']}) — نمط TradingView\n"
+        f"الحالة: {meta['status_ar']} | الإغلاق: <code>${meta['close']:.2f}</code>\n"
+        f"📐 كسر الترند: <b>{bo_txt}</b> | RSI(14): <code>{meta['rsi']:.1f}</code>\n\n"
         f"{targets_block}\n"
-        f"🟢 أقرب طلب (Demand): <code>${meta['s1']:.2f}</code>\n"
+        f"🟢 أقرب دعم (S1): <code>${meta['s1']:.2f}</code>\n"
         f"🟠 وقف الخسارة (SL1): <code>${meta['s2']:.2f}</code> (<code>-{meta['risk_pct']:.1f}%</code>)\n"
         f"⚖️ العائد/المخاطرة: {rr_badge}\n"
         f"⚠️ <i>تحليل فني آلي فقط، ليست توصية شراء أو بيع.</i>"
