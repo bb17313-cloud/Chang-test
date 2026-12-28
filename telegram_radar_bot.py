@@ -17,15 +17,6 @@ import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
 
 try:
-    import arabic_reshaper
-    from bidi.algorithm import get_display
-    def ar(text):
-        return get_display(arabic_reshaper.reshape(str(text)))
-except ImportError:
-    def ar(text):
-        return str(text)
-
-try:
     import cloudscraper
     _scraper = cloudscraper.create_scraper(
         browser={"browser": "chrome", "platform": "windows", "desktop": True}
@@ -149,6 +140,37 @@ def get_sec_desc(form_name):
     if base.startswith("424B"):
         return prefix + "نشرة طرح أوراق مالية"
     return prefix + SEC_FORM_NAMES.get(base, "إفصاح رسمي")
+
+
+# --- جلب السعر اللحظي الفعلي (Pre-Market / After-Hours / Live) ---
+def fetch_true_prepost_price(ticker):
+    """جلب السعر اللحظي الفعلي بما فيه Pre-Market و After-Hours من Yahoo Finance."""
+    try:
+        url = (
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"
+            f"?range=1d&interval=1m&includePrePost=true&_={int(time.time())}"
+        )
+        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=6)
+        if r.status_code == 200:
+            res = r.json()["chart"]["result"][0]
+            meta = res.get("meta", {})
+            ts_list = res.get("timestamp", [])
+            closes = res["indicators"]["quote"][0]["close"]
+            for t, c in zip(reversed(ts_list), reversed(closes)):
+                if c is not None and c > 0:
+                    periods = meta.get("currentTradingPeriod", {})
+                    pre_p = periods.get("pre", {})
+                    post_p = periods.get("post", {})
+                    if pre_p.get("start", 0) <= t < pre_p.get("end", 0):
+                        tag = "PRE"
+                    elif post_p.get("start", 0) <= t < post_p.get("end", 0):
+                        tag = "AFTER"
+                    else:
+                        tag = "LIVE"
+                    return float(c), tag
+    except Exception as e:
+        print(f"⚠️ PrePost Price Error ({ticker}): {e}", flush=True)
+    return None, None
 
 
 # --- دوال Finnhub API (أسعار لحظية + أخبار رسمية) ---
@@ -359,8 +381,29 @@ def fetch_finviz(signal, limit=12):
 
 
 def get_stock_info_fallback(ticker):
-    fh = fetch_finnhub_quote(ticker)
     cached = _last_stocks_cache.get(ticker, {})
+    live_p, live_tag = fetch_true_prepost_price(ticker)
+    fh = fetch_finnhub_quote(ticker)
+
+    if live_p is not None:
+        prev_close = fh["prev_close"] if fh and fh.get("prev_close") else None
+        if prev_close and prev_close > 0:
+            dp = ((live_p - prev_close) / prev_close) * 100.0
+            chg_str = f"{dp:+.2f}%"
+        else:
+            chg_str = fh["change"] if fh else cached.get("change", "0.00%")
+        item = {
+            "ticker": ticker,
+            "price": live_p,
+            "change": chg_str,
+            "volume": cached.get("volume", "-"),
+            "sector": cached.get("sector", "-"),
+            "industry": cached.get("industry", "-"),
+            "source": f"Yahoo {live_tag} ⚡",
+        }
+        _last_stocks_cache[ticker] = item
+        return item
+
     if fh:
         item = {
             "ticker": ticker,
@@ -534,6 +577,12 @@ def compute_5factor_score(ticker):
     df_d = tk.history(period="6mo", interval="1d")
     if df_d is None or len(df_d) < 30:
         return None
+
+    live_p, _ = fetch_true_prepost_price(ticker)
+    if live_p is not None:
+        df_d.iloc[-1, df_d.columns.get_loc("Close")] = live_p
+        df_d.iloc[-1, df_d.columns.get_loc("High")] = max(float(df_d["High"].iloc[-1]), live_p)
+        df_d.iloc[-1, df_d.columns.get_loc("Low")] = min(float(df_d["Low"].iloc[-1]), live_p)
 
     df_d["EMA20"] = df_d["Close"].ewm(span=20, adjust=False).mean()
     df_d["EMA50"] = df_d["Close"].ewm(span=50, adjust=False).mean()
@@ -758,7 +807,7 @@ def send_ai_decision(chat_id, ticker):
     tg_post("sendMessage", {"chat_id": chat_id, "text": msg, "parse_mode": "HTML", "reply_markup": kb})
 
 
-# --- توليد الشارت الاحترافي الداكن مطابق لـ TradingView مع السعر اللحظي من Finnhub ---
+# --- توليد الشارت الاحترافي الداكن مطابق لـ TradingView مع السعر اللحظي الحقيقي ---
 TF_CONFIG = {
     "15m": {"label": "15m", "ar": "15 دقيقة", "period": "5d", "interval": "15m", "resample": None, "bars": 80},
     "2h":  {"label": "2H",  "ar": "ساعتين",   "period": "30d", "interval": "60m", "resample": "2h", "bars": 80},
@@ -782,10 +831,15 @@ def generate_analysis_chart(ticker, tf_key="1d"):
             "Volume": "sum",
         }).dropna()
 
-    # تحديث آخر شمعة بالسعر اللحظي من Finnhub API إن وجد
-    fh_live = fetch_finnhub_quote(ticker)
-    if fh_live and fh_live.get("price"):
-        live_p = float(fh_live["price"])
+    # تحديث آخر شمعة بالسعر اللحظي الفعلي (Pre-Market / After-Hours / Live)
+    live_p, live_tag_str = fetch_true_prepost_price(ticker)
+    if live_p is None:
+        fh_live = fetch_finnhub_quote(ticker)
+        if fh_live and fh_live.get("price"):
+            live_p = float(fh_live["price"])
+            live_tag_str = "LIVE"
+
+    if live_p is not None:
         df.iloc[-1, df.columns.get_loc("Close")] = live_p
         df.iloc[-1, df.columns.get_loc("High")] = max(float(df["High"].iloc[-1]), live_p)
         df.iloc[-1, df.columns.get_loc("Low")] = min(float(df["Low"].iloc[-1]), live_p)
@@ -956,7 +1010,7 @@ def generate_analysis_chart(ticker, tf_key="1d"):
         zorder=7
     )
 
-    live_tag = " [LIVE]" if fh_live else ""
+    live_tag = f" [{live_tag_str}]" if live_tag_str else ""
     ax.text(
         0.01, 0.96,
         f"{ticker} · {cfg['label']}{live_tag}   O{last_open:.2f}  H{last_high:.2f}  L{last_low:.2f}  C{last_close:.2f}  {chg_val:+.2f} ({chg_pct:+.2f}%)",
@@ -966,14 +1020,14 @@ def generate_analysis_chart(ticker, tf_key="1d"):
     r1, r2 = resistances[0], resistances[-1]
     s1 = supports[0]
     s2 = supports[1] if len(supports) > 1 else supports[0]
-    trend_txt = "ارتداد صاعد بعد كسر الترند الهابط" if breakout_pt else ("اتجاه صاعد فوق الدعم" if last_close >= s1 else "اتجاه هابط تحت المقاومة")
+    trend_en = "Bullish rebound after Breakout" if breakout_pt else ("Bullish above support" if last_close >= s1 else "Bearish below resistance")
 
     box_lines = [
-        ar(f"تحليل سهم {ticker}"),
-        ar(f"الاتجاه العام: {trend_txt}"),
-        ar(f"فوق {last_close:.2f} قد يمتد إلى {r1:.2f} ثم {r2:.2f}"),
-        ar(f"تحت {s1:.2f} قد يختبر {s2:.2f}"),
-        ar("الأحمر: مقاومة | الأخضر: دعم"),
+        f"{ticker} Technical Analysis",
+        f"Trend: {trend_en}",
+        f"Above {last_close:.2f} -> {r1:.2f} then {r2:.2f}",
+        f"Below {s1:.2f} -> test {s2:.2f}",
+        "Red: Resistance | Green: Support",
     ]
     box_text = "\n".join(box_lines)
     ax.text(
@@ -1043,6 +1097,7 @@ def generate_analysis_chart(ticker, tf_key="1d"):
         "tf_ar": cfg["ar"],
         "rsi": last_rsi,
         "breakout": breakout_pt is not None,
+        "live_tag": live_tag_str or "",
     }
     return buf, meta
 
@@ -1215,10 +1270,11 @@ def send_chart_reply(chat_id, ticker, tf_key):
         rr_badge = f"🔴 غير مجزية (1:{rr:.1f} — يُفضّل الانتظار)"
 
     bo_txt = "نعم (تم كسر الترند الهابط) 🚀" if meta.get("breakout") else "لا (داخل النطاق / ترند قائم)"
+    tag_note = f" [{meta['live_tag']}]" if meta.get("live_tag") else ""
 
     caption = (
         f"📈 <b>{html.escape(ticker)}</b> · الشارت ({meta['tf_ar']}) — نمط TradingView\n"
-        f"الحالة: {meta['status_ar']} | السعر: <code>${meta['close']:.2f}</code>\n"
+        f"الحالة: {meta['status_ar']} | السعر: <code>${meta['close']:.2f}</code>{tag_note}\n"
         f"📐 كسر الترند: <b>{bo_txt}</b> | RSI(14): <code>{meta['rsi']:.1f}</code>\n\n"
         f"{targets_block}\n"
         f"🟢 أقرب دعم (S1): <code>${meta['s1']:.2f}</code>\n"
@@ -1242,7 +1298,7 @@ def send_chart_reply(chat_id, ticker, tf_key):
 
 
 def run_bot():
-    print("🤖 جاري تشغيل بوت رادار الأسهم التفاعلي + AI + Finnhub...", flush=True)
+    print("🤖 جاري تشغيل بوت رادار الأسهم التفاعلي + AI + PrePost Live...", flush=True)
     tg_post("deleteWebhook", {"drop_pending_updates": False})
 
     if CHAT_ID:
@@ -1251,7 +1307,7 @@ def run_bot():
             "chat_id": CHAT_ID,
             "text": (
                 "🟢 <b>تم تشغيل بوت الرادار التفاعلي + محلل AI والنماذج الفنية بنجاح!</b>\n"
-                f"📡 حالة Finnhub API: <code>{fh_status}</code>\n"
+                f"📡 السعر اللحظي: <code>Yahoo Pre/After + Finnhub ({fh_status})</code>\n"
                 "يمكنك اختيار إشارة أو كتابة رمز أي سهم مباشرة."
             ),
             "parse_mode": "HTML",
