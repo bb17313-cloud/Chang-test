@@ -37,8 +37,8 @@
     .stock-item .chg { font-weight: bold; font-size: 13px; color: #22c55e; direction: ltr; }
     .stock-item .chg.neg { color: #ef4444; }
     main { display: flex; flex-direction: column; padding: 12px; gap: 10px; overflow: hidden; }
-    .chart-header { display: flex; justify-content: space-between; align-items: center; }
-    .tf-buttons { display: flex; gap: 6px; }
+    .chart-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .tf-buttons { display: flex; gap: 6px; flex-wrap: wrap; }
     #chart { flex: 1; width: 100%; min-height: 360px; border: 1px solid #1f2937; border-radius: 8px; overflow: hidden; }
     .bottom-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; height: 150px; }
     .card {
@@ -78,6 +78,7 @@
         <span id="rsiBadge" class="badge">RSI: --</span>
       </div>
       <div class="tf-buttons">
+        <button onclick="changeTF('1m', this)">1 دقيقة</button>
         <button class="active" onclick="changeTF('15m', this)">15 دقيقة</button>
         <button onclick="changeTF('2h', this)">ساعتين</button>
         <button onclick="changeTF('1d', this)">يومي</button>
@@ -103,28 +104,42 @@
 <script>
   let currentTicker = "NVDA";
   let currentTF = "15m";
-  let priceLines = [];
   let liveTimer = null;
+  let chart = null;
+  let candleSeries = null;
+  let ema9Series = null;
+  let ema20Series = null;
 
-  const chart = LightweightCharts.createChart(document.getElementById("chart"), {
-    layout: { background: { color: "#0b0f19" }, textColor: "#d1d5db" },
-    grid: { vertLines: { color: "#1c2230" }, horzLines: { color: "#1c2230" } },
-    timeScale: { timeVisible: true, borderColor: "#1f2937" },
-    rightPriceScale: { borderColor: "#1f2937", autoScale: true },
-  });
+  function initChart() {
+    const container = document.getElementById("chart");
+    if (chart) {
+      chart.remove();
+      chart = null;
+    }
+    container.innerHTML = "";
 
-  const candleSeries = chart.addCandlestickSeries({
-    upColor: "#22c55e", downColor: "#ef4444",
-    borderVisible: false, wickUpColor: "#22c55e", wickDownColor: "#ef4444",
-  });
-  const ema9Series = chart.addLineSeries({ color: "#facc15", lineWidth: 1.5 });
-  const ema20Series = chart.addLineSeries({ color: "#3b82f6", lineWidth: 1.5 });
+    chart = LightweightCharts.createChart(container, {
+      width: container.clientWidth,
+      height: container.clientHeight,
+      layout: { background: { color: "#0b0f19" }, textColor: "#d1d5db" },
+      grid: { vertLines: { color: "#1c2230" }, horzLines: { color: "#1c2230" } },
+      timeScale: { timeVisible: true, borderColor: "#1f2937" },
+      rightPriceScale: { borderColor: "#1f2937", autoScale: true },
+    });
+
+    candleSeries = chart.addCandlestickSeries({
+      upColor: "#22c55e", downColor: "#ef4444",
+      borderVisible: false, wickUpColor: "#22c55e", wickDownColor: "#ef4444",
+    });
+    ema9Series = chart.addLineSeries({ color: "#facc15", lineWidth: 1.5 });
+    ema20Series = chart.addLineSeries({ color: "#3b82f6", lineWidth: 1.5 });
+  }
 
   window.addEventListener("resize", () => {
-    chart.applyOptions({
-      width: document.getElementById("chart").clientWidth,
-      height: document.getElementById("chart").clientHeight,
-    });
+    if (chart) {
+      const container = document.getElementById("chart");
+      chart.applyOptions({ width: container.clientWidth, height: container.clientHeight });
+    }
   });
 
   async function loadScanner(signal, btn) {
@@ -161,6 +176,8 @@
     if (!ticker) return;
     currentTicker = ticker.toUpperCase().trim();
     document.getElementById("activeTicker").innerText = currentTicker;
+    document.getElementById("livePrice").innerText = "--";
+    document.getElementById("rsiBadge").innerText = "RSI: --";
     loadCandles();
     loadDetails();
     startLiveUpdates();
@@ -182,38 +199,28 @@
       const res = await fetch(`/api/candles/${requestedTicker}?tf=${requestedTF}`);
       const data = await res.json();
 
-      // تجاهل الرد إذا غيّر المستخدم السهم أو الفاصل أثناء التحميل
       if (data.error || requestedTicker !== currentTicker || requestedTF !== currentTF) return;
 
-      // مسح البيانات القديمة لإجبار الشارت على إعادة ضبط المقياس
-      candleSeries.setData([]);
-      ema9Series.setData([]);
-      ema20Series.setData([]);
+      initChart();
 
       candleSeries.setData(data.candles);
       ema9Series.setData(data.ema9);
       ema20Series.setData(data.ema20);
 
-      // مسح خطوط الدعم والمقاومة القديمة قبل رسم الجديدة
-      priceLines.forEach(l => candleSeries.removePriceLine(l));
-      priceLines = [];
-
       data.resistances.forEach((r, i) => {
-        priceLines.push(candleSeries.createPriceLine({
+        candleSeries.createPriceLine({
           price: r, color: "#ef4444", lineWidth: 1, lineStyle: 2, title: `R${i+1}`
-        }));
+        });
       });
       data.supports.forEach((s, i) => {
-        priceLines.push(candleSeries.createPriceLine({
+        candleSeries.createPriceLine({
           price: s, color: "#22c55e", lineWidth: 1, lineStyle: 2, title: `S${i+1}`
-        }));
+        });
       });
 
       document.getElementById("livePrice").innerText = `$${data.close} ${data.live_tag ? '[' + data.live_tag + ']' : ''}`;
       document.getElementById("rsiBadge").innerText = `RSI: ${data.rsi}`;
 
-      // إجبار محور السعر والوقت على التكيّف مع السهم الجديد
-      chart.priceScale("right").applyOptions({ autoScale: true });
       chart.timeScale().fitContent();
     } catch (e) {
       console.log("Candles load error:", e);
@@ -235,17 +242,16 @@
     }
   }
 
-  // تحديث السعر والشارت تلقائياً كل 5 ثوانٍ (Live Auto-Refresh)
   function startLiveUpdates() {
     if (liveTimer) clearInterval(liveTimer);
     liveTimer = setInterval(async () => {
+      if (!chart || !candleSeries) return;
       const requestedTicker = currentTicker;
       const requestedTF = currentTF;
       try {
         const res = await fetch(`/api/candles/${requestedTicker}?tf=${requestedTF}`);
         const data = await res.json();
         if (data.error || !data.candles || !data.candles.length) return;
-        // تجاهل التحديث إذا تغيّر السهم قبل وصول الرد
         if (requestedTicker !== currentTicker || requestedTF !== currentTF) return;
 
         const lastCandle = data.candles[data.candles.length - 1];
