@@ -61,9 +61,20 @@ def api_stock_details(ticker: str):
 def api_candles(ticker: str, tf: str = "15m"):
     """جلب الشموع + خطوط الدعم والمقاومة + المؤشرات كـ JSON للشارت التفاعلي"""
     t = ticker.upper().strip()
-    cfg = TF_CONFIG.get(tf, TF_CONFIG["15m"])
 
-    df = yf.Ticker(t).history(period=cfg["period"], interval=cfg["interval"])
+    # دعم فاصل الدقيقة مباشرة + باقي الفواصل من TF_CONFIG
+    if tf == "1m":
+        cfg = {"period": "1d", "interval": "1m", "bars": 120, "resample": None}
+    else:
+        cfg = TF_CONFIG.get(tf, TF_CONFIG["15m"])
+
+    # تفعيل شموع ما قبل وبعد السوق للفواصل اللحظية لمنع مطّ آخر شمعة
+    use_prepost = tf in ("1m", "15m", "2h")
+    df = yf.Ticker(t).history(
+        period=cfg["period"],
+        interval=cfg["interval"],
+        prepost=use_prepost,
+    )
     if df is None or df.empty:
         return {"error": "لا توجد بيانات"}
 
