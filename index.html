@@ -104,12 +104,13 @@
   let currentTicker = "NVDA";
   let currentTF = "15m";
   let priceLines = [];
+  let liveTimer = null;
 
   const chart = LightweightCharts.createChart(document.getElementById("chart"), {
     layout: { background: { color: "#0b0f19" }, textColor: "#d1d5db" },
     grid: { vertLines: { color: "#1c2230" }, horzLines: { color: "#1c2230" } },
     timeScale: { timeVisible: true, borderColor: "#1f2937" },
-    rightPriceScale: { borderColor: "#1f2937" },
+    rightPriceScale: { borderColor: "#1f2937", autoScale: true },
   });
 
   const candleSeries = chart.addCandlestickSeries({
@@ -120,7 +121,10 @@
   const ema20Series = chart.addLineSeries({ color: "#3b82f6", lineWidth: 1.5 });
 
   window.addEventListener("resize", () => {
-    chart.applyOptions({ width: document.getElementById("chart").clientWidth, height: document.getElementById("chart").clientHeight });
+    chart.applyOptions({
+      width: document.getElementById("chart").clientWidth,
+      height: document.getElementById("chart").clientHeight,
+    });
   });
 
   async function loadScanner(signal, btn) {
@@ -159,6 +163,7 @@
     document.getElementById("activeTicker").innerText = currentTicker;
     loadCandles();
     loadDetails();
+    startLiveUpdates();
   }
 
   function changeTF(tf, btn) {
@@ -166,60 +171,83 @@
     document.querySelectorAll(".tf-buttons button").forEach(b => b.classList.remove("active"));
     btn.classList.add("active");
     loadCandles();
+    startLiveUpdates();
   }
 
   async function loadCandles() {
-    const res = await fetch(`/api/candles/${currentTicker}?tf=${currentTF}`);
-    const data = await res.json();
-    if (data.error) return;
+    const requestedTicker = currentTicker;
+    const requestedTF = currentTF;
 
-    candleSeries.setData(data.candles);
-    ema9Series.setData(data.ema9);
-    ema20Series.setData(data.ema20);
+    try {
+      const res = await fetch(`/api/candles/${requestedTicker}?tf=${requestedTF}`);
+      const data = await res.json();
 
-    // مسح خطوط الدعم والمقاومة القديمة قبل رسم الجديدة
-    priceLines.forEach(l => candleSeries.removePriceLine(l));
-    priceLines = [];
+      // تجاهل الرد إذا غيّر المستخدم السهم أو الفاصل أثناء التحميل
+      if (data.error || requestedTicker !== currentTicker || requestedTF !== currentTF) return;
 
-    data.resistances.forEach((r, i) => {
-      priceLines.push(candleSeries.createPriceLine({
-        price: r, color: "#ef4444", lineWidth: 1, lineStyle: 2, title: `R${i+1}`
-      }));
-    });
-    data.supports.forEach((s, i) => {
-      priceLines.push(candleSeries.createPriceLine({
-        price: s, color: "#22c55e", lineWidth: 1, lineStyle: 2, title: `S${i+1}`
-      }));
-    });
+      // مسح البيانات القديمة لإجبار الشارت على إعادة ضبط المقياس
+      candleSeries.setData([]);
+      ema9Series.setData([]);
+      ema20Series.setData([]);
 
-    document.getElementById("livePrice").innerText = `$${data.close} ${data.live_tag ? '['+data.live_tag+']' : ''}`;
-    document.getElementById("rsiBadge").innerText = `RSI: ${data.rsi}`;
-    chart.timeScale().fitContent();
+      candleSeries.setData(data.candles);
+      ema9Series.setData(data.ema9);
+      ema20Series.setData(data.ema20);
+
+      // مسح خطوط الدعم والمقاومة القديمة قبل رسم الجديدة
+      priceLines.forEach(l => candleSeries.removePriceLine(l));
+      priceLines = [];
+
+      data.resistances.forEach((r, i) => {
+        priceLines.push(candleSeries.createPriceLine({
+          price: r, color: "#ef4444", lineWidth: 1, lineStyle: 2, title: `R${i+1}`
+        }));
+      });
+      data.supports.forEach((s, i) => {
+        priceLines.push(candleSeries.createPriceLine({
+          price: s, color: "#22c55e", lineWidth: 1, lineStyle: 2, title: `S${i+1}`
+        }));
+      });
+
+      document.getElementById("livePrice").innerText = `$${data.close} ${data.live_tag ? '[' + data.live_tag + ']' : ''}`;
+      document.getElementById("rsiBadge").innerText = `RSI: ${data.rsi}`;
+
+      // إجبار محور السعر والوقت على التكيّف مع السهم الجديد
+      chart.priceScale("right").applyOptions({ autoScale: true });
+      chart.timeScale().fitContent();
+    } catch (e) {
+      console.log("Candles load error:", e);
+    }
   }
 
   async function loadDetails() {
+    const requestedTicker = currentTicker;
     document.getElementById("newsBox").innerText = "جاري جلب الخبر...";
     document.getElementById("secBox").innerText = "جاري جلب الإفصاحات...";
-    const res = await fetch(`/api/stock/${currentTicker}`);
-    const data = await res.json();
-    document.getElementById("newsBox").innerText = data.news;
-    document.getElementById("secBox").innerHTML = data.sec_summary.replace(/\n/g, "<br>");
+    try {
+      const res = await fetch(`/api/stock/${requestedTicker}`);
+      const data = await res.json();
+      if (requestedTicker !== currentTicker) return;
+      document.getElementById("newsBox").innerText = data.news;
+      document.getElementById("secBox").innerHTML = data.sec_summary.replace(/\n/g, "<br>");
+    } catch (e) {
+      console.log("Details load error:", e);
+    }
   }
 
-  // التشغيل الأولي
-  loadScanner("ta_topgainers");
-  selectTicker("NVDA");
-    // تحديث السعر والشارت تلقائياً كل 5 ثوانٍ (Live Auto-Refresh)
-  let liveTimer = null;
+  // تحديث السعر والشارت تلقائياً كل 5 ثوانٍ (Live Auto-Refresh)
   function startLiveUpdates() {
     if (liveTimer) clearInterval(liveTimer);
     liveTimer = setInterval(async () => {
+      const requestedTicker = currentTicker;
+      const requestedTF = currentTF;
       try {
-        const res = await fetch(`/api/candles/${currentTicker}?tf=${currentTF}`);
+        const res = await fetch(`/api/candles/${requestedTicker}?tf=${requestedTF}`);
         const data = await res.json();
         if (data.error || !data.candles || !data.candles.length) return;
+        // تجاهل التحديث إذا تغيّر السهم قبل وصول الرد
+        if (requestedTicker !== currentTicker || requestedTF !== currentTF) return;
 
-        // تحديث آخر شمعة فقط بدون إعادة رسم الشارت بالكامل
         const lastCandle = data.candles[data.candles.length - 1];
         candleSeries.update(lastCandle);
 
@@ -231,11 +259,12 @@
       } catch (e) {
         console.log("Live update error:", e);
       }
-    }, 5000); // كل 5 ثوانٍ
+    }, 5000);
   }
 
-  // تشغيل التحديث المباشر
-  startLiveUpdates();
+  // التشغيل الأولي
+  loadScanner("ta_topgainers");
+  selectTicker("NVDA");
 </script>
 </body>
 </html>
