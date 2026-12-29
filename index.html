@@ -209,6 +209,33 @@
   // التشغيل الأولي
   loadScanner("ta_topgainers");
   selectTicker("NVDA");
+    // تحديث السعر والشارت تلقائياً كل 5 ثوانٍ (Live Auto-Refresh)
+  let liveTimer = null;
+  function startLiveUpdates() {
+    if (liveTimer) clearInterval(liveTimer);
+    liveTimer = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/candles/${currentTicker}?tf=${currentTF}`);
+        const data = await res.json();
+        if (data.error || !data.candles || !data.candles.length) return;
+
+        // تحديث آخر شمعة فقط بدون إعادة رسم الشارت بالكامل
+        const lastCandle = data.candles[data.candles.length - 1];
+        candleSeries.update(lastCandle);
+
+        if (data.ema9 && data.ema9.length) ema9Series.update(data.ema9[data.ema9.length - 1]);
+        if (data.ema20 && data.ema20.length) ema20Series.update(data.ema20[data.ema20.length - 1]);
+
+        document.getElementById("livePrice").innerText = `$${data.close} ${data.live_tag ? '[' + data.live_tag + ']' : ''}`;
+        document.getElementById("rsiBadge").innerText = `RSI: ${data.rsi}`;
+      } catch (e) {
+        console.log("Live update error:", e);
+      }
+    }, 5000); // كل 5 ثوانٍ
+  }
+
+  // تشغيل التحديث المباشر
+  startLiveUpdates();
 </script>
 </body>
 </html>
