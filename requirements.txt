@@ -9,3 +9,4 @@ cloudscraper
 deep-translator
 arabic-reshaper
 python-bidi
+pip install fastapi uvicorn
