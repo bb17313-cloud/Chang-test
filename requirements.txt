@@ -1,12 +1,9 @@
+fastapi
+uvicorn
 requests
-urllib3
 pytz
 yfinance
 numpy
-pandas
 matplotlib
 cloudscraper
 deep-translator
-arabic-reshaper
-python-bidi
-pip install fastapi uvicorn
