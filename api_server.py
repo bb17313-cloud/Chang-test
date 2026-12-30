@@ -5,24 +5,37 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
-from bot import (
-    TF_CONFIG,
-    compute_rsi,
-    fetch_finviz,
-    load_signal_cache,
-    fetch_news,
-    fetch_sec,
-    fetch_short_and_splits,
-    fetch_true_prepost_price,
-    fetch_finnhub_quote,
-    get_stock_info_fallback,
-)
+# استيراد آمن من bot.py حتى لا يتعطل السيرفر إذا غابت دالة أو متغير
+import bot
 
-# استيراد دوال سهمك (مع حماية في حال لم تكن مستوردة في نسخة قديمة من bot.py)
-try:
-    from bot import fetch_sahmk_quote
-except ImportError:
-    fetch_sahmk_quote = None
+TF_CONFIG = getattr(bot, "TF_CONFIG", {
+    "1m":  {"period": "1d",  "interval": "1m",  "bars": 120, "resample": None},
+    "5m":  {"period": "5d",  "interval": "5m",  "bars": 120, "resample": None},
+    "15m": {"period": "5d",  "interval": "15m", "bars": 120, "resample": None},
+    "1h":  {"period": "1mo", "interval": "1h",  "bars": 120, "resample": None},
+    "2h":  {"period": "1mo", "interval": "1h",  "bars": 120, "resample": "2h"},
+    "1d":  {"period": "1y",  "interval": "1d",  "bars": 150, "resample": None},
+    "1wk": {"period": "5y",  "interval": "1wk", "bars": 150, "resample": None},
+})
+
+compute_rsi = getattr(bot, "compute_rsi", None)
+if compute_rsi is None:
+    def compute_rsi(series, period: int = 14):
+        delta = series.diff()
+        gain = delta.clip(lower=0).ewm(alpha=1 / period, adjust=False).mean()
+        loss = (-delta.clip(upper=0)).ewm(alpha=1 / period, adjust=False).mean()
+        rs = gain / loss.replace(0, np.nan)
+        return 100 - (100 / (1 + rs))
+
+fetch_finviz = getattr(bot, "fetch_finviz", lambda *a, **kw: ([], ""))
+load_signal_cache = getattr(bot, "load_signal_cache", lambda *a, **kw: [])
+fetch_news = getattr(bot, "fetch_news", lambda *a, **kw: [])
+fetch_sec = getattr(bot, "fetch_sec", lambda *a, **kw: ("غير متاح", ""))
+fetch_short_and_splits = getattr(bot, "fetch_short_and_splits", lambda *a, **kw: {"short_plain": "-", "splits_plain": "-"})
+fetch_true_prepost_price = getattr(bot, "fetch_true_prepost_price", lambda *a, **kw: (None, None))
+fetch_finnhub_quote = getattr(bot, "fetch_finnhub_quote", lambda *a, **kw: None)
+get_stock_info_fallback = getattr(bot, "get_stock_info_fallback", lambda *a, **kw: None)
+fetch_sahmk_quote = getattr(bot, "fetch_sahmk_quote", None)
 
 app = FastAPI(title="منصة الرادار - API")
 
