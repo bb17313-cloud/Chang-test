@@ -9,13 +9,14 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
-# استيراد الدوال الموجودة في كودك الحالي (غيّر اسم bot إذا كان ملفك باسم آخر)
+# استيراد الدوال الموجودة في bot.py
 from bot import (
     TF_CONFIG,
     compute_rsi,
     fetch_finviz,
     fetch_news,
     fetch_sec,
+    fetch_short_and_splits,
     fetch_true_prepost_price,
     fetch_finnhub_quote,
     get_stock_info_fallback,
@@ -184,14 +185,17 @@ def api_scanner(signal: str = "ta_topgainers", limit: int = 12):
 
 @app.get("/api/stock/{ticker}")
 def api_stock_details(ticker: str):
-    """جلب بطاقة السهم: السعر اللحظي، آخر خبر مترجم، إفصاحات SEC"""
+    """جلب بطاقة السهم: السعر اللحظي، آخر خبر مترجم، الشورت والتقسيمات، إفصاحات SEC"""
     t = ticker.upper().strip()
     info = get_stock_info_fallback(t) or {"ticker": t, "price": 0, "change": "0%", "volume": "-"}
     news = fetch_news(t)
+    extra = fetch_short_and_splits(t)
     sec_summary, cik = fetch_sec(t)
     return {
         "info": info,
         "news": news,
+        "short_line": extra["short_plain"],
+        "splits_line": extra["splits_plain"],
         "sec_summary": sec_summary,
         "sec_url": f"https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK={cik}&count=40",
         "tv_url": f"https://www.tradingview.com/chart/?symbol={t}",
