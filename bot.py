@@ -290,26 +290,50 @@ class FinvizNewsParser(HTMLParser):
 
 # --- جلب الأسهم المتحركة ---
 def fetch_tradingview_fallback(signal, limit=12):
-    """بديل أساسي سريع من TradingView Scanner API يدعم الإشارات الأربع بشكل مستقل"""
+    """بديل سريع من TradingView يدعم الجلسات الثلاث (Pre / Regular / Post) تلقائياً"""
     url = "https://scanner.tradingview.com/america/scan"
+
+    now_ny = datetime.now(pytz.timezone("America/New_York"))
+    t_ny = now_ny.time()
+    is_weekday = now_ny.weekday() < 5
+
+    # تحديد الجلسة الحالية بتوقيت نيويورك
+    if is_weekday and datetime.strptime("04:00", "%H:%M").time() <= t_ny < datetime.strptime("09:30", "%H:%M").time():
+        session_mode = "pre"
+    elif is_weekday and datetime.strptime("09:30", "%H:%M").time() <= t_ny < datetime.strptime("16:00", "%H:%M").time():
+        session_mode = "reg"
+    elif is_weekday and datetime.strptime("16:00", "%H:%M").time() <= t_ny < datetime.strptime("20:00", "%H:%M").time():
+        session_mode = "post"
+    else:
+        session_mode = "reg"
+
+    if session_mode == "pre":
+        chg_col, price_col, vol_col = "premarket_change", "premarket_close", "premarket_volume"
+        min_vol = 5000
+    elif session_mode == "post":
+        chg_col, price_col, vol_col = "postmarket_change", "postmarket_close", "postmarket_volume"
+        min_vol = 5000
+    else:
+        chg_col, price_col, vol_col = "change", "close", "volume"
+        min_vol = 100000
 
     filters = [
         {"left": "type", "operation": "equal", "right": "stock"},
         {"left": "subtype", "operation": "equal", "right": "common"},
-        {"left": "close", "operation": "greater", "right": 0.5},
-        {"left": "volume", "operation": "greater", "right": 100000},
+        {"left": chg_col, "operation": "nempty"},
+        {"left": vol_col, "operation": "greater", "right": min_vol},
     ]
 
     if signal == "ta_mostactive":
-        sort_by = "volume"
+        sort_by = vol_col
     elif signal == "ta_unusualvolume":
         sort_by = "relative_volume_10d_calc"
         filters.append({"left": "relative_volume_10d_calc", "operation": "greater", "right": 1.2})
     elif signal == "ta_newhigh":
-        sort_by = "change"
-        filters.append({"left": "high", "operation": "egreater", "right": "price_52_week_high"})
+        sort_by = chg_col
+        filters.append({"left": price_col, "operation": "egreater", "right": "price_52_week_high"})
     else:  # ta_topgainers
-        sort_by = "change"
+        sort_by = chg_col
 
     payload = {
         "filter": filters,
@@ -319,8 +343,9 @@ def fetch_tradingview_fallback(signal, limit=12):
         "columns": [
             "name",
             "close",
-            "change",
-            "volume",
+            price_col,
+            chg_col,
+            vol_col,
             "sector",
             "industry",
         ],
@@ -335,14 +360,14 @@ def fetch_tradingview_fallback(signal, limit=12):
             rows = r.json().get("data", [])
             for row in rows:
                 d = row.get("d", [])
-                if len(d) < 4:
+                if len(d) < 5:
                     continue
                 t = str(d[0]).upper().strip()
-                price = d[1]
-                chg = d[2]
-                vol = d[3]
-                sector_val = str(d[4] or "-") if len(d) > 4 else "-"
-                industry_val = str(d[5] or "-") if len(d) > 5 else "-"
+                price = d[2] if d[2] is not None else d[1]
+                chg = d[3]
+                vol = d[4]
+                sector_val = str(d[5] or "-") if len(d) > 5 else "-"
+                industry_val = str(d[6] or "-") if len(d) > 6 else "-"
 
                 if not t or price is None or chg is None:
                     continue
@@ -455,7 +480,7 @@ def fetch_finviz(signal, limit=12):
             if len(stocks) >= limit:
                 break
 
-    # البديل الأول: TradingView (قوائم مستقلة ودقيقة)
+    # البديل الأول: TradingView (قوائم مستقلة ودقيقة تدعم Pre / Regular / Post)
     if not stocks:
         stocks = fetch_tradingview_fallback(signal, limit=limit)
         source_name = "TradingView (بديل)"
