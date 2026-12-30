@@ -1,5 +1,6 @@
 import os
 import io
+import re
 import json
 import time
 import random
@@ -234,29 +235,33 @@ def get_sec_desc(form_name):
 
 
 def fetch_short_and_splits(ticker):
-    """جلب Short Interest وأيام التغطية + آخر تقسيم (عكسي/عادي) وعدد التقسيمات السابقة"""
+    """جلب Short Interest وأيام التغطية + آخر تقسيم وعدد التقسيمات السابقة (yfinance + Finviz + Massive)"""
     now = time.time()
     if ticker in _extra_info_cache and now - _extra_info_cache[ticker][0] < 1800:
         return _extra_info_cache[ticker][1]
 
     short_shares = None
+    short_float = None
     days_to_cover = None
     short_date = None
     last_split_text = "لا يوجد تقسيم مسجل"
     split_count = 0
 
-    # 1) محاولة جلب التقسيمات وبيانات الشورت من yfinance (مجاني ومستقر)
+    # 1) المحاولة الأولى: yfinance
     try:
         tk = yf.Ticker(ticker)
         info = tk.info or {}
 
         ss = info.get("sharesShort")
         sr = info.get("shortRatio")
+        sf = info.get("shortPercentOfFloat")
         sd = info.get("dateShortInterest")
         if ss:
             short_shares = int(ss)
         if sr:
             days_to_cover = round(float(sr), 1)
+        if sf:
+            short_float = f"{float(sf) * 100:.2f}%"
         if sd:
             short_date = datetime.fromtimestamp(int(sd)).strftime("%Y-%m-%d")
 
@@ -277,7 +282,30 @@ def fetch_short_and_splits(ticker):
     except Exception as e:
         print(f"⚠️ yfinance short/splits error ({ticker}): {e}", flush=True)
 
-    # 2) محاولة بديلة عبر MASSIVE_API_KEY (إذا كان مضبوطاً ولم تتوفر التقسيمات أو الشورت)
+    # 2) المحاولة الثانية (الأقوى للشورت): Finviz Quote Page
+    if short_shares is None or days_to_cover is None:
+        try:
+            r_fv = finviz_session.get(f"https://finviz.com/quote.ashx?t={ticker}", timeout=10)
+            if r_fv.status_code == 200:
+                txt = r_fv.text
+                # استخراج Short Float
+                m_sf = re.search(r'>Short Float</td>\s*<td[^>]*><b>([^<]+)</b>', txt)
+                if m_sf and m_sf.group(1).strip() != "-":
+                    short_float = m_sf.group(1).strip()
+                # استخراج Short Ratio (Days to Cover)
+                m_sr = re.search(r'>Short Ratio</td>\s*<td[^>]*><b>([^<]+)</b>', txt)
+                if m_sr and m_sr.group(1).strip() != "-":
+                    days_to_cover = float(m_sr.group(1).strip())
+                # استخراج Short Interest (عدد الأسهم)
+                m_si = re.search(r'>Short Interest</td>\s*<td[^>]*><b>([^<]+)</b>', txt)
+                if m_si and m_si.group(1).strip() != "-":
+                    val = to_float(m_si.group(1).strip())
+                    if val:
+                        short_shares = int(val)
+        except Exception as e:
+            print(f"⚠️ Finviz short error ({ticker}): {e}", flush=True)
+
+    # 3) المحاولة الثالثة للتقسيمات عبر MASSIVE_API_KEY
     if MASSIVE_API_KEY and split_count == 0:
         try:
             r_sp = requests.get(
@@ -290,21 +318,29 @@ def fetch_short_and_splits(ticker):
                 if results:
                     split_count = len(results)
                     latest = results[0]
-                    sf = float(latest.get("split_from") or 1)
-                    st = float(latest.get("split_to") or 1)
+                    sf_val = float(latest.get("split_from") or 1)
+                    st_val = float(latest.get("split_to") or 1)
                     dt_str = str(latest.get("execution_date", ""))
-                    if sf > st:
-                        last_split_text = f"تقسيم عكسي ({int(sf)}:{int(st)}) بتاريخ {dt_str}"
+                    if sf_val > st_val:
+                        last_split_text = f"تقسيم عكسي ({int(sf_val)}:{int(st_val)}) بتاريخ {dt_str}"
                     else:
-                        last_split_text = f"تقسيم أسهم ({int(st)}:{int(sf)}) بتاريخ {dt_str}"
+                        last_split_text = f"تقسيم أسهم ({int(st_val)}:{int(sf_val)}) بتاريخ {dt_str}"
         except Exception as e:
             print(f"⚠️ Massive splits error ({ticker}): {e}", flush=True)
 
-    # تنسيق النص النهائي
+    # تنسيق النص النهائي للشورت
+    parts = []
     if short_shares is not None:
-        dtc_str = f"تغطية: {days_to_cover} يوم" if days_to_cover is not None else "تغطية: -"
-        date_str = f" ({short_date})" if short_date else ""
-        short_line = f"🩳 <b>Short Interest:</b> <code>{short_shares:,}</code> سهم | {dtc_str}{date_str}"
+        parts.append(f"<code>{short_shares:,}</code> سهم")
+    if short_float:
+        parts.append(f"({short_float})")
+    if days_to_cover is not None:
+        parts.append(f"تغطية: {days_to_cover} يوم")
+    if short_date:
+        parts.append(f"[{short_date}]")
+
+    if parts:
+        short_line = "🩳 <b>Short Interest:</b> " + " | ".join(parts)
     else:
         short_line = "🩳 <b>Short Interest:</b> غير متاح"
 
