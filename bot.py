@@ -288,15 +288,12 @@ def fetch_short_and_splits(ticker):
             r_fv = finviz_session.get(f"https://finviz.com/quote.ashx?t={ticker}", timeout=10)
             if r_fv.status_code == 200:
                 txt = r_fv.text
-                # استخراج Short Float
                 m_sf = re.search(r'>Short Float</td>\s*<td[^>]*><b>([^<]+)</b>', txt)
                 if m_sf and m_sf.group(1).strip() != "-":
                     short_float = m_sf.group(1).strip()
-                # استخراج Short Ratio (Days to Cover)
                 m_sr = re.search(r'>Short Ratio</td>\s*<td[^>]*><b>([^<]+)</b>', txt)
                 if m_sr and m_sr.group(1).strip() != "-":
                     days_to_cover = float(m_sr.group(1).strip())
-                # استخراج Short Interest (عدد الأسهم)
                 m_si = re.search(r'>Short Interest</td>\s*<td[^>]*><b>([^<]+)</b>', txt)
                 if m_si and m_si.group(1).strip() != "-":
                     val = to_float(m_si.group(1).strip())
@@ -328,7 +325,6 @@ def fetch_short_and_splits(ticker):
         except Exception as e:
             print(f"⚠️ Massive splits error ({ticker}): {e}", flush=True)
 
-    # تنسيق النص النهائي للشورت
     parts = []
     if short_shares is not None:
         parts.append(f"<code>{short_shares:,}</code> سهم")
@@ -361,7 +357,6 @@ def fetch_short_and_splits(ticker):
 
 # --- جلب السعر اللحظي الفعلي (Pre-Market / After-Hours / Live) ---
 def fetch_true_prepost_price(ticker):
-    """جلب السعر اللحظي الفعلي بما فيه Pre-Market و After-Hours من Yahoo Finance."""
     try:
         url = (
             f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"
@@ -498,137 +493,9 @@ class FinvizNewsParser(HTMLParser):
             self.buf.append(data)
 
 
-# --- جلب الأسهم المتحركة ---
-def fetch_tradingview_fallback(signal, limit=12):
-    """بديل سريع من TradingView يدعم الجلسات الثلاث (Pre / Regular / Post) تلقائياً"""
-    url = "https://scanner.tradingview.com/america/scan"
-    session_name = get_current_session_key()
-
-    if session_name == "Pre-Market":
-        chg_col, price_col, vol_col = "premarket_change", "premarket_close", "premarket_volume"
-        min_vol = 1000
-    elif session_name == "Post-Market":
-        chg_col, price_col, vol_col = "postmarket_change", "postmarket_close", "postmarket_volume"
-        min_vol = 10000
-    else:
-        chg_col, price_col, vol_col = "change", "close", "volume"
-        min_vol = 10000
-
-    filters = [
-        {"left": "type", "operation": "equal", "right": "stock"},
-        {"left": "subtype", "operation": "equal", "right": "common"},
-        {"left": chg_col, "operation": "nempty"},
-        {"left": vol_col, "operation": "greater", "right": min_vol},
-    ]
-
-    if signal == "ta_mostactive":
-        sort_by = vol_col
-    elif signal == "ta_unusualvolume":
-        sort_by = "relative_volume_10d_calc"
-        filters.append({"left": "relative_volume_10d_calc", "operation": "greater", "right": 1.2})
-    elif signal == "ta_newhigh":
-        sort_by = chg_col
-        filters.append({"left": price_col, "operation": "egreater", "right": "price_52_week_high"})
-    else:  # ta_topgainers
-        sort_by = chg_col
-
-    payload = {
-        "filter": filters,
-        "options": {"lang": "en"},
-        "markets": ["america"],
-        "symbols": {"query": {"types": []}, "tickers": []},
-        "columns": [
-            "name",
-            "close",
-            price_col,
-            chg_col,
-            vol_col,
-            "sector",
-            "industry",
-        ],
-        "sort": {"sortBy": sort_by, "sortOrder": "desc"},
-        "range": [0, limit * 2],
-    }
-
-    stocks = []
-    try:
-        r = requests.post(url, json=payload, timeout=10)
-        if r.status_code == 200:
-            rows = r.json().get("data", [])
-            for row in rows:
-                d = row.get("d", [])
-                if len(d) < 5:
-                    continue
-                t = str(d[0]).upper().strip()
-                price = d[2] if d[2] is not None else d[1]
-                chg = d[3]
-                vol = d[4]
-                sector_val = str(d[5] or "-") if len(d) > 5 else "-"
-                industry_val = str(d[6] or "-") if len(d) > 6 else "-"
-
-                if not t or price is None or chg is None:
-                    continue
-
-                item = {
-                    "ticker": t,
-                    "price": round(float(price), 2),
-                    "change": f"{float(chg):+.2f}%",
-                    "volume": f"{int(vol):,}" if vol else "-",
-                    "sector": sector_val,
-                    "industry": industry_val,
-                }
-                if is_excluded_sector(item):
-                    continue
-
-                _last_stocks_cache[t] = item
-                stocks.append(item)
-                if len(stocks) >= limit:
-                    break
-    except Exception as e:
-        print(f"⚠️ TradingView Fallback Error ({signal}): {e}", flush=True)
-    return stocks
-
-
-def fetch_yahoo_fallback(signal, limit=12):
-    yf_map = {
-        "ta_topgainers": "day_gainers",
-        "ta_newhigh": "aggressive_small_caps",
-        "ta_mostactive": "most_actives",
-        "ta_unusualvolume": "undervalued_growth_stocks",
-    }
-    scr_id = yf_map.get(signal, "day_gainers")
-    url = f"https://query1.finance.yahoo.com/v1/finance/screener/predefined/saved?formatted=false&scrIds={scr_id}&count={limit}"
-    stocks = []
-    try:
-        r = requests.get(url, headers={"User-Agent": FINVIZ_HEADERS["User-Agent"]}, timeout=10)
-        if r.status_code == 200:
-            quotes = r.json().get("finance", {}).get("result", [{}])[0].get("quotes", [])
-            for q in quotes:
-                t = str(q.get("symbol", "")).upper().strip()
-                price = q.get("regularMarketPrice")
-                if not t or not price:
-                    continue
-                chg = q.get("regularMarketChangePercent", 0.0)
-                vol = q.get("regularMarketVolume", 0)
-                item = {
-                    "ticker": t,
-                    "price": float(price),
-                    "change": f"{float(chg):+.2f}%",
-                    "volume": f"{int(vol):,}" if vol else "-",
-                    "sector": "-",
-                    "industry": "-",
-                }
-                _last_stocks_cache[t] = item
-                stocks.append(item)
-                if len(stocks) >= limit:
-                    break
-    except Exception as e:
-        print(f"⚠️ Yahoo Fallback Error ({signal}): {e}", flush=True)
-    return stocks
-
-
+# --- جلب الأسهم المتحركة (Finviz فقط) ---
 def fetch_finviz(signal, limit=12):
-    """جلب دقيق من Finviz بجلسة ثابتة وإعادة محاولة + فلترة فوليوم الجلسة + بديل TradingView"""
+    """جلب دقيق من Finviz فقط مع الكاش لمنع أي بدائل غير موثوقة أو أسهم $0.00"""
     now = time.time()
     cached = _signal_cache.get(signal)
     if cached and (now - cached[0]) < 60:
@@ -636,7 +503,6 @@ def fetch_finviz(signal, limit=12):
 
     url = f"https://finviz.com/screener.ashx?v=111&s={signal}"
     html_text = None
-    source_name = "Finviz"
     session_name = get_current_session_key()
     min_vol = get_min_volume(session_name)
 
@@ -701,19 +567,11 @@ def fetch_finviz(signal, limit=12):
             if len(stocks) >= limit:
                 break
 
-    if not stocks:
-        stocks = fetch_tradingview_fallback(signal, limit=limit)
-        source_name = "TradingView (بديل)"
-
-    if not stocks:
-        stocks = fetch_yahoo_fallback(signal, limit=limit)
-        source_name = "Yahoo (بديل مؤقت)"
-
     if stocks:
-        _signal_cache[signal] = (now, stocks, source_name)
+        _signal_cache[signal] = (now, stocks, "Finviz")
     elif cached:
         return cached[1], cached[2]
-    return stocks, source_name
+    return stocks, "Finviz"
 
 
 def get_stock_info_fallback(ticker):
@@ -807,7 +665,6 @@ def fetch_news(ticker):
     except Exception:
         pass
 
-    # لا يُحفظ الخبر في الكاش إلا إذا تمت ترجمته فعلياً إلى العربية
     if news and news != "لا يوجد خبر حديث" and any("\u0600" <= ch <= "\u06FF" for ch in news):
         _news_cache[ticker] = (now, news)
     return news
@@ -887,7 +744,7 @@ def compute_vwap(df):
     return (tp * vol).cumsum() / cum_vol
 
 
-# --- توليد الشارت المطور (Plan Pro v30 + ارتفاع متوازن للجوال بدون فراغ أسود) ---
+# --- توليد الشارت المطور ---
 def generate_analysis_chart(ticker, tf_key="1d"):
     cfg = TF_CONFIG.get(tf_key, TF_CONFIG["1d"])
     df = yf.Ticker(ticker).history(period=cfg["period"], interval=cfg["interval"])
@@ -899,7 +756,6 @@ def generate_analysis_chart(ticker, tf_key="1d"):
             "Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"
         }).dropna()
 
-    # تحديث السعر اللحظي الحقيقي (Pre-Market / After-Hours / Live)
     live_p, live_tag_str = fetch_true_prepost_price(ticker)
     if live_p is None:
         fh_live = fetch_finnhub_quote(ticker)
@@ -912,7 +768,6 @@ def generate_analysis_chart(ticker, tf_key="1d"):
         df.iloc[-1, df.columns.get_loc("High")] = max(float(df["High"].iloc[-1]), live_p)
         df.iloc[-1, df.columns.get_loc("Low")] = min(float(df["Low"].iloc[-1]), live_p)
 
-    # حساب مؤشرات Plan Pro v30
     df["RSI"] = compute_rsi(df["Close"], 14)
     df["ATR"] = compute_atr(df, 14)
     df["EMA8"] = df["Close"].ewm(span=8, adjust=False).mean()
@@ -963,7 +818,6 @@ def generate_analysis_chart(ticker, tf_key="1d"):
     price_min = float(lows.min())
     price_range = max(price_max - price_min, 1e-6)
 
-    # الدعوم والمقاومات المحورية (Swing High / Low)
     raw_supply, raw_demand = [], []
     win = 4
     for i in range(win, n - win):
@@ -984,7 +838,6 @@ def generate_analysis_chart(ticker, tf_key="1d"):
     resistances = merge_levels([lv for lv in raw_supply if lv > last_close * 1.004], min_gap, desc=False)[:2]
     supports = merge_levels([lv for lv in raw_demand if lv < last_close * 0.996], min_gap, desc=True)[:2]
 
-    # --- حسابات Plan Pro v30 (الوقف الأساسي + الوقف المتحرك + الأهداف) ---
     swing_low = supports[0] if supports else None
     has_struct = swing_low is not None and swing_low < last_close * 0.985
     final_stop = round(swing_low * 0.995, 2) if has_struct else round(last_close - last_atr * 1.5, 2)
@@ -996,13 +849,11 @@ def generate_analysis_chart(ticker, tf_key="1d"):
     tp2 = round(last_close + step * 2, 2)
     targets = resistances if resistances else [tp1, tp2]
 
-    # --- شموع السيولة السوداء (Volume > 2x SMA20) ---
     black_candles = set()
     for i in range(n):
         if not np.isnan(vol_sma20[i]) and vol_sma20[i] > 0 and volumes[i] > vol_sma20[i] * 2.0:
             black_candles.add(i)
 
-    # --- كونفلونس الدخول المبسط (Confluence Score) ---
     score = 0
     if last_close >= last_vwap:
         score += 2
@@ -1037,26 +888,21 @@ def generate_analysis_chart(ticker, tf_key="1d"):
             spine.set_color("#1f2937")
             spine.set_linewidth(0.8)
 
-    # --- سحابة EMA Clouds (8 / 21) ---
     ax.fill_between(xs, ema8, ema21, where=(ema8 >= ema21), color=up_color, alpha=0.12, interpolate=True, zorder=1)
     ax.fill_between(xs, ema8, ema21, where=(ema8 < ema21), color=down_color, alpha=0.12, interpolate=True, zorder=1)
 
-    # --- المتوسطات EMA 50 / 100 / 200 ---
     ax.plot(xs, ema50, color="#3b82f6", linewidth=1.15, alpha=0.9, zorder=2)
     ax.plot(xs, ema100, color="#f59e0b", linewidth=1.15, alpha=0.9, zorder=2)
     ax.plot(xs, ema200, color="#a855f7", linewidth=1.25, alpha=0.9, zorder=2)
 
-    # --- VWAP اللحظي ---
     vwap_col = up_color if last_close >= last_vwap else down_color
     ax.plot(xs, vwap_vals, color=vwap_col, linestyle="--", linewidth=1.35, alpha=0.95, zorder=2)
     ax.text(n + 0.3, last_vwap, f"VWAP {last_vwap:.2f}", color=vwap_col, fontsize=7.2, fontweight="bold", va="center", zorder=7)
 
-    # --- كتابة أسعار المتوسطات على اليمين ---
     ax.text(n + 0.3, last_e50, f"50: {last_e50:.2f}", color="#60a5fa", fontsize=7.0, va="center", zorder=7)
     ax.text(n + 0.3, last_e100, f"100: {last_e100:.2f}", color="#fbbf24", fontsize=7.0, va="center", zorder=7)
     ax.text(n + 0.3, last_e200, f"200: {last_e200:.2f}", color="#c084fc", fontsize=7.0, va="center", zorder=7)
 
-    # --- رسم الشموع اليابانية + شموع السيولة السوداء ---
     for i in xs:
         if i in black_candles:
             ax.plot([i, i], [lows[i], highs[i]], color="#f8fafc", linewidth=1.0, zorder=3)
@@ -1070,7 +916,6 @@ def generate_analysis_chart(ticker, tf_key="1d"):
             b_h = max(abs(closes[i] - opens[i]), price_range * 0.004)
             ax.add_patch(Rectangle((i - 0.3, b_low), 0.6, b_h, facecolor=c_col, edgecolor=c_col, zorder=3))
 
-    # --- خطوط الدعوم والمقاومات (S/R) ---
     for lv in resistances:
         ax.axhline(lv, color=down_color, linestyle="-", linewidth=1.1, alpha=0.8, zorder=1)
         ax.text(n - 1.5, lv, f"R {lv:.2f}", color=down_color, fontsize=7.5, fontweight="bold", ha="right", va="bottom", zorder=6)
@@ -1079,14 +924,12 @@ def generate_analysis_chart(ticker, tf_key="1d"):
         ax.axhline(lv, color=up_color, linestyle="-", linewidth=1.1, alpha=0.8, zorder=1)
         ax.text(n - 1.5, lv, f"S {lv:.2f}", color=up_color, fontsize=7.5, fontweight="bold", ha="right", va="bottom", zorder=6)
 
-    # --- خطوط الوقف الأساسي والوقف المتحرك (Plan Pro v30) ---
     ax.plot([max(0, n - 18), n - 1], [final_stop, final_stop], color="#dc2626", linestyle="-", linewidth=1.8, zorder=5)
     ax.text(max(0, n - 18), final_stop, f"وقف أساسي {final_stop:.2f}", color="#fca5a5", fontsize=7.2, fontweight="bold", va="top", zorder=7)
 
     ax.plot([max(0, n - 12), n - 1], [live_stop, live_stop], color="#ff6d00", linestyle=":", linewidth=1.9, zorder=5)
     ax.text(max(0, n - 12), live_stop, f"وقف متحرك {live_stop:.2f}", color="#fdba74", fontsize=7.2, fontweight="bold", va="bottom", zorder=7)
 
-    # --- العنوان أعلى اليسار ---
     live_tag = f" [{live_tag_str}]" if live_tag_str else ""
     ax.text(
         0.01, 0.96,
@@ -1094,7 +937,6 @@ def generate_analysis_chart(ticker, tf_key="1d"):
         transform=ax.transAxes, color="#ffffff", fontsize=8.8, fontweight="bold", va="top", ha="left"
     )
 
-    # --- صندوق خطة Plan Pro v30 أعلى اليمين ---
     conf_txt = f"ENTRY ✅ ({score}/9)" if score >= 5 else f"WAIT ({score}/9)"
     vwap_txt = "Above" if last_close >= last_vwap else "Below"
     box_lines = [
@@ -1113,7 +955,6 @@ def generate_analysis_chart(ticker, tf_key="1d"):
         zorder=8
     )
 
-    # --- تضييق محور السعر (Zoom-in لإلغاء الفراغ الأسود) ---
     visible_vals = [price_min, price_max, final_stop, live_stop]
     y_min = min(visible_vals) - price_range * 0.06
     y_max = max(visible_vals) + price_range * 0.12
@@ -1157,7 +998,6 @@ def generate_analysis_chart(ticker, tf_key="1d"):
     }
 
 
-# --- إرسال شارتات AI باللون الأسود (ساعة + 4 ساعات + أسبوعي) بدون أي نص خارج الصورة ---
 def send_ai_decision(chat_id, ticker):
     wait_msg = tg_post("sendMessage", {
         "chat_id": chat_id,
@@ -1214,7 +1054,6 @@ def send_ai_decision(chat_id, ticker):
         })
 
 
-# --- واجهات تلغرام التفاعلية ---
 def tg_post(method, payload):
     try:
         resp = requests.post(f"{TG_API}/{method}", json=payload, timeout=15).json()
@@ -1272,7 +1111,7 @@ def show_signal_list(chat_id, message_id, sig_code, edit=True):
     sa_time = datetime.now(pytz.timezone("Asia/Riyadh")).strftime("%I:%M %p")
 
     if not stocks:
-        text = f"{titles.get(sig_code, sig_code)}\n\nتعذر جلب الأسهم حالياً، يمكنك البحث عن أي سهم مباشرة بكتابة رمزه (مثل: <code>NVDA</code>)."
+        text = f"{titles.get(sig_code, sig_code)}\n\nتعذر جلب الأسهم من Finviz حالياً، يمكنك البحث عن أي سهم مباشرة بكتابة رمزه (مثل: <code>NVDA</code>)."
         kb = {"inline_keyboard": [[{"text": "🔙 القائمة الرئيسية", "callback_data": "menu"}]]}
     else:
         text = (
