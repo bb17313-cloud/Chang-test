@@ -37,6 +37,7 @@ CHAT_ID = os.getenv("CHAT_ID")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
 FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY", "").strip()
+MASSIVE_API_KEY = os.getenv("MASSIVE_API_KEY", "").strip()
 
 if not BOT_TOKEN:
     raise ValueError("يرجى ضبط متغير BOT_TOKEN أولاً.")
@@ -109,6 +110,7 @@ _news_cache = {}
 _sec_cache = {}
 _signal_cache = {}
 _last_stocks_cache = {}
+_extra_info_cache = {}
 
 
 # --- دوال مساعدة ---
@@ -229,6 +231,96 @@ def get_sec_desc(form_name):
     if base.startswith("424B"):
         return prefix + "نشرة طرح أوراق مالية"
     return prefix + SEC_FORM_NAMES.get(base, "إفصاح رسمي")
+
+
+def fetch_short_and_splits(ticker):
+    """جلب Short Interest وأيام التغطية + آخر تقسيم (عكسي/عادي) وعدد التقسيمات السابقة"""
+    now = time.time()
+    if ticker in _extra_info_cache and now - _extra_info_cache[ticker][0] < 1800:
+        return _extra_info_cache[ticker][1]
+
+    short_shares = None
+    days_to_cover = None
+    short_date = None
+    last_split_text = "لا يوجد تقسيم مسجل"
+    split_count = 0
+
+    # 1) محاولة جلب التقسيمات وبيانات الشورت من yfinance (مجاني ومستقر)
+    try:
+        tk = yf.Ticker(ticker)
+        info = tk.info or {}
+
+        ss = info.get("sharesShort")
+        sr = info.get("shortRatio")
+        sd = info.get("dateShortInterest")
+        if ss:
+            short_shares = int(ss)
+        if sr:
+            days_to_cover = round(float(sr), 1)
+        if sd:
+            short_date = datetime.fromtimestamp(int(sd)).strftime("%Y-%m-%d")
+
+        splits = tk.splits
+        if splits is not None and not splits.empty:
+            split_count = len(splits)
+            last_dt = splits.index[-1]
+            ratio = float(splits.iloc[-1])
+            dt_str = last_dt.strftime("%Y-%m-%d")
+            if 0 < ratio < 1.0:
+                factor = round(1.0 / ratio, 2)
+                factor_str = str(int(factor)) if factor.is_integer() else str(factor)
+                last_split_text = f"تقسيم عكسي ({factor_str}:1) بتاريخ {dt_str}"
+            elif ratio > 1.0:
+                factor = round(ratio, 2)
+                factor_str = str(int(factor)) if factor.is_integer() else str(factor)
+                last_split_text = f"تقسيم أسهم ({factor_str}:1) بتاريخ {dt_str}"
+    except Exception as e:
+        print(f"⚠️ yfinance short/splits error ({ticker}): {e}", flush=True)
+
+    # 2) محاولة بديلة عبر MASSIVE_API_KEY (إذا كان مضبوطاً ولم تتوفر التقسيمات أو الشورت)
+    if MASSIVE_API_KEY and split_count == 0:
+        try:
+            r_sp = requests.get(
+                "https://api.massive.com/v3/reference/splits",
+                params={"ticker": ticker, "limit": 50, "apiKey": MASSIVE_API_KEY},
+                timeout=8,
+            )
+            if r_sp.status_code == 200:
+                results = r_sp.json().get("results", [])
+                if results:
+                    split_count = len(results)
+                    latest = results[0]
+                    sf = float(latest.get("split_from") or 1)
+                    st = float(latest.get("split_to") or 1)
+                    dt_str = str(latest.get("execution_date", ""))
+                    if sf > st:
+                        last_split_text = f"تقسيم عكسي ({int(sf)}:{int(st)}) بتاريخ {dt_str}"
+                    else:
+                        last_split_text = f"تقسيم أسهم ({int(st)}:{int(sf)}) بتاريخ {dt_str}"
+        except Exception as e:
+            print(f"⚠️ Massive splits error ({ticker}): {e}", flush=True)
+
+    # تنسيق النص النهائي
+    if short_shares is not None:
+        dtc_str = f"تغطية: {days_to_cover} يوم" if days_to_cover is not None else "تغطية: -"
+        date_str = f" ({short_date})" if short_date else ""
+        short_line = f"🩳 <b>Short Interest:</b> <code>{short_shares:,}</code> سهم | {dtc_str}{date_str}"
+    else:
+        short_line = "🩳 <b>Short Interest:</b> غير متاح"
+
+    splits_line = (
+        f"✂️ <b>آخر تقسيم:</b> {last_split_text}\n"
+        f"🔢 <b>عدد التقسيمات السابقة:</b> <code>{split_count}</code> مرة"
+    )
+
+    out = {
+        "short_line": short_line,
+        "splits_line": splits_line,
+        "short_plain": short_line.replace("<b>", "").replace("</b>", "").replace("<code>", "").replace("</code>", ""),
+        "splits_plain": splits_line.replace("<b>", "").replace("</b>", "").replace("<code>", "").replace("</code>", ""),
+    }
+    _extra_info_cache[ticker] = (now, out)
+    return out
 
 
 # --- جلب السعر اللحظي الفعلي (Pre-Market / After-Hours / Live) ---
@@ -1178,6 +1270,7 @@ def show_stock_card(chat_id, message_id, ticker, back_sig="ta_topgainers", edit=
     ticker = ticker.upper().strip()
     s = get_stock_info_fallback(ticker)
     news = fetch_news(ticker)
+    extra = fetch_short_and_splits(ticker)
     sec_summary, cik = fetch_sec(ticker)
     tv_url = f"https://www.tradingview.com/chart/?symbol={ticker}"
     sec_url = f"https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK={cik}&count=40"
@@ -1194,6 +1287,8 @@ def show_stock_card(chat_id, message_id, ticker, back_sig="ta_topgainers", edit=
     text = (
         "\n".join(details_lines) + "\n\n"
         f"📰 <b>آخر خبر:</b>\n{html.escape(news)}\n\n"
+        f"{extra['short_line']}\n"
+        f"{extra['splits_line']}\n\n"
         f"📄 <b>آخر إفصاحات SEC (قابلة للفتح):</b>\n{sec_summary}\n\n"
         f"📊 <b>اختر فاصل الشارت أو تحليل الذكاء الاصطناعي أدناه:</b>\n"
         f"⚠️ <i>تحليل فني فقط، ليست توصية شراء أو بيع.</i>"
