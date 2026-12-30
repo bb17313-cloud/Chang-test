@@ -2,52 +2,86 @@
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>منصة الرادار التفاعلية</title>
   <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
-    body { background: #0b0f19; color: #e5e7eb; height: 100vh; display: flex; flex-direction: column; }
+    body { background: #0b0f19; color: #e5e7eb; min-height: 100vh; display: flex; flex-direction: column; }
     header {
-      background: #111827; border-bottom: 1px solid #1f2937; padding: 10px 16px;
-      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      background: #111827; border-bottom: 1px solid #1f2937; padding: 8px 14px;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
     }
-    .brand { font-size: 18px; font-weight: bold; color: #f97316; display: flex; align-items: center; gap: 8px; }
-    .search-box { display: flex; gap: 8px; }
+    .brand { font-size: 16px; font-weight: bold; color: #f97316; display: flex; align-items: center; gap: 6px; }
+    .search-box { display: flex; gap: 6px; }
     input {
       background: #1f2937; border: 1px solid #374151; color: #fff;
-      padding: 6px 12px; border-radius: 6px; outline: none; width: 160px; text-transform: uppercase;
+      padding: 6px 10px; border-radius: 6px; outline: none; width: 130px; text-transform: uppercase;
     }
     button {
       background: #1f2937; color: #d1d5db; border: 1px solid #374151;
-      padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 13px;
+      padding: 5px 10px; border-radius: 6px; cursor: pointer; font-size: 12px;
     }
     button:hover, button.active { background: #f97316; color: #fff; border-color: #f97316; }
-    .layout { display: grid; grid-template-columns: 280px 1fr; flex: 1; overflow: hidden; }
+
+    .layout { display: grid; grid-template-columns: 260px 1fr; flex: 1; min-height: 0; }
     aside { background: #111827; border-left: 1px solid #1f2937; display: flex; flex-direction: column; overflow: hidden; }
-    .sig-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; border-bottom: 1px solid #1f2937; }
-    .sig-tabs button { flex: 1; padding: 5px; font-size: 11px; }
-    .stock-list { flex: 1; overflow-y: auto; padding: 8px; }
+    .sig-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px; border-bottom: 1px solid #1f2937; }
+    .sig-tabs button { flex: 1; padding: 5px 4px; font-size: 11px; }
+    .stock-list { flex: 1; overflow-y: auto; padding: 6px; max-height: calc(100vh - 110px); }
     .stock-item {
-      background: #1f2937; border-radius: 8px; padding: 10px; margin-bottom: 8px;
+      background: #1f2937; border-radius: 8px; padding: 8px 10px; margin-bottom: 6px;
       cursor: pointer; display: flex; justify-content: space-between; align-items: center;
       border: 1px solid transparent;
     }
     .stock-item:hover { border-color: #f97316; }
-    .stock-item .sym { font-weight: bold; font-size: 15px; color: #fff; }
-    .stock-item .chg { font-weight: bold; font-size: 13px; color: #22c55e; direction: ltr; }
+    .stock-item .sym { font-weight: bold; font-size: 14px; color: #fff; }
+    .stock-item .chg { font-weight: bold; font-size: 12px; color: #22c55e; direction: ltr; }
     .stock-item .chg.neg { color: #ef4444; }
-    main { display: flex; flex-direction: column; padding: 12px; gap: 10px; overflow: hidden; }
-    .chart-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
-    .tf-buttons { display: flex; gap: 6px; flex-wrap: wrap; }
-    #chart { flex: 1; width: 100%; min-height: 360px; border: 1px solid #1f2937; border-radius: 8px; overflow: hidden; }
-    .bottom-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; height: 150px; }
+
+    main { display: flex; flex-direction: column; padding: 10px; gap: 8px; min-width: 0; }
+    .chart-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; }
+    .tf-buttons { display: flex; gap: 4px; flex-wrap: wrap; }
+
+    .plan-bar {
+      display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+      background: #111827; border: 1px solid #1f2937; border-radius: 8px;
+      padding: 6px 10px; font-size: 12px;
+    }
+    .plan-bar .badge { font-size: 11px; padding: 2px 7px; border-radius: 4px; background: #1f2937; }
+    .badge.ok { color: #22c55e; border: 1px solid #166534; }
+    .badge.wait { color: #fbbf24; border: 1px solid #92400e; }
+    .badge.stop { color: #fca5a5; border: 1px solid #991b1b; }
+    .badge.live-stop { color: #fdba74; border: 1px solid #c2410c; }
+    .badge.vwap { color: #60a5fa; border: 1px solid #1e40af; }
+
+    /* ارتفاع متوازن للشارت بدون فراغ أسود زائد */
+    #chart {
+      width: 100%;
+      height: clamp(320px, 50vh, 450px);
+      border: 1px solid #1f2937;
+      border-radius: 8px;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .bottom-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; min-height: 120px; max-height: 165px; }
     .card {
       background: #111827; border: 1px solid #1f2937; border-radius: 8px;
-      padding: 10px 14px; overflow-y: auto; font-size: 13px; line-height: 1.6;
+      padding: 8px 12px; overflow-y: auto; font-size: 12px; line-height: 1.6;
     }
-    .card h4 { color: #f97316; margin-bottom: 6px; font-size: 13px; }
+    .card h4 { color: #f97316; margin-bottom: 4px; font-size: 12px; }
     .card a { color: #60a5fa; text-decoration: none; }
     .badge { background: #1f2937; padding: 2px 8px; border-radius: 4px; font-size: 12px; color: #60a5fa; }
+
+    @media (max-width: 768px) {
+      .layout { grid-template-columns: 1fr; }
+      aside { border-left: none; border-bottom: 1px solid #1f2937; }
+      .stock-list { display: flex; gap: 6px; overflow-x: auto; max-height: none; padding-bottom: 8px; }
+      .stock-item { min-width: 120px; margin-bottom: 0; }
+      #chart { height: clamp(290px, 44vh, 380px); }
+      .bottom-grid { grid-template-columns: 1fr; max-height: none; }
+    }
   </style>
 </head>
 <body>
@@ -72,8 +106,8 @@
 
   <main>
     <div class="chart-header">
-      <div style="display:flex; align-items:center; gap:10px;">
-        <h2 id="activeTicker" style="color:#fff;">NVDA</h2>
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <h2 id="activeTicker" style="color:#fff; font-size:18px;">NVDA</h2>
         <span id="livePrice" class="badge">--</span>
         <span id="rsiBadge" class="badge">RSI: --</span>
       </div>
@@ -84,6 +118,15 @@
         <button onclick="changeTF('1d', this)">يومي</button>
         <button onclick="changeTF('1wk', this)">أسبوعي</button>
       </div>
+    </div>
+
+    <!-- شريط Plan Pro v30 اللحظي -->
+    <div class="plan-bar" id="planBar">
+      <span id="confBadge" class="badge wait">Plan Pro: --</span>
+      <span id="vwapBadge" class="badge vwap">VWAP: --</span>
+      <span id="liveStopBadge" class="badge live-stop">متحرك: --</span>
+      <span id="finalStopBadge" class="badge stop">أساسي: --</span>
+      <span id="tpBadge" class="badge">TP1: --</span>
     </div>
 
     <div id="chart"></div>
@@ -107,8 +150,11 @@
   let liveTimer = null;
   let chart = null;
   let candleSeries = null;
-  let ema9Series = null;
-  let ema20Series = null;
+  let ema50Series = null;
+  let ema100Series = null;
+  let ema200Series = null;
+  let vwapSeries = null;
+  let activePriceLines = [];
 
   function initChart() {
     const container = document.getElementById("chart");
@@ -117,22 +163,236 @@
       chart = null;
     }
     container.innerHTML = "";
+    activePriceLines = [];
 
     chart = LightweightCharts.createChart(container, {
       width: container.clientWidth,
       height: container.clientHeight,
       layout: { background: { color: "#0b0f19" }, textColor: "#d1d5db" },
       grid: { vertLines: { color: "#1c2230" }, horzLines: { color: "#1c2230" } },
-      timeScale: { timeVisible: true, borderColor: "#1f2937" },
-      rightPriceScale: { borderColor: "#1f2937", autoScale: true },
+      timeScale: { timeVisible: true, borderColor: "#1f2937", rightOffset: 6 },
+      rightPriceScale: {
+        borderColor: "#1f2937",
+        autoScale: true,
+        // تضييق الهوامش لإلغاء الفراغ الأسود الزائد فوق وتحت الشموع
+        scaleMargins: { top: 0.06, bottom: 0.06 },
+      },
+      crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
     });
 
     candleSeries = chart.addCandlestickSeries({
-      upColor: "#22c55e", downColor: "#ef4444",
-      borderVisible: false, wickUpColor: "#22c55e", wickDownColor: "#ef4444",
+      upColor: "#22c55e",
+      downColor: "#ef4444",
+      borderVisible: false,
+      wickUpColor: "#22c55e",
+      wickDownColor: "#ef4444",
     });
-    ema9Series = chart.addLineSeries({ color: "#facc15", lineWidth: 1.5 });
-    ema20Series = chart.addLineSeries({ color: "#3b82f6", lineWidth: 1.5 });
+
+    // متوسطات Plan Pro v30: EMA 50 / 100 / 200 + VWAP
+    ema50Series = chart.addLineSeries({
+      color: "#3b82f6", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: true, title: "50"
+    });
+    ema100Series = chart.addLineSeries({
+      color: "#f59e0b", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: true, title: "100"
+    });
+    ema200Series = chart.addLineSeries({
+      color: "#a855f7", lineWidth: 1.6, priceLineVisible: false, lastValueVisible: true, title: "200"
+    });
+    vwapSeries = chart.addLineSeries({
+      color: "#38bdf8", lineWidth: 1.5, lineStyle: LightweightCharts.LineStyle.Dashed,
+      priceLineVisible: false, lastValueVisible: true, title: "VWAP"
+    });
+  }
+
+  function clearPriceLines() {
+    if (!candleSeries) return;
+    activePriceLines.forEach(ln => {
+      try { candleSeries.removePriceLine(ln); } catch (_) {}
+    });
+    activePriceLines = [];
+  }
+
+  function addPriceLine(opts) {
+    if (!candleSeries) return;
+    const ln = candleSeries.createPriceLine(opts);
+    activePriceLines.push(ln);
+  }
+
+  // --- حسابات Plan Pro v30 Live في المتصفح ---
+  function calcEMA(candles, period) {
+    if (!candles || candles.length === 0) return [];
+    const k = 2 / (period + 1);
+    const out = [];
+    let ema = candles[0].close;
+    for (let i = 0; i < candles.length; i++) {
+      ema = candles[i].close * k + ema * (1 - k);
+      if (i >= period - 1) {
+        out.push({ time: candles[i].time, value: Number(ema.toFixed(4)) });
+      }
+    }
+    return out;
+  }
+
+  function calcVWAP(candles) {
+    const hasVol = candles.some(c => Number(c.volume || 0) > 0);
+    if (!hasVol) return [];
+    let cumPV = 0;
+    let cumV = 0;
+    const out = [];
+    for (let i = 0; i < candles.length; i++) {
+      const c = candles[i];
+      const v = Number(c.volume || 0);
+      const hlc3 = (c.high + c.low + c.close) / 3;
+      cumPV += hlc3 * v;
+      cumV += v;
+      if (cumV > 0) {
+        out.push({ time: c.time, value: Number((cumPV / cumV).toFixed(4)) });
+      }
+    }
+    return out;
+  }
+
+  function calcATR(candles, period = 14) {
+    if (candles.length < 2) return 0;
+    let trs = [];
+    for (let i = 1; i < candles.length; i++) {
+      const h = candles[i].high;
+      const l = candles[i].low;
+      const pc = candles[i - 1].close;
+      trs.push(Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc)));
+    }
+    const slice = trs.slice(-period);
+    return slice.reduce((a, b) => a + b, 0) / slice.length;
+  }
+
+  function styleBlackLiquidityCandles(candles) {
+    const hasVol = candles.some(c => Number(c.volume || 0) > 0);
+    if (!hasVol) return { styled: candles, lastIsBlack: false };
+    let lastIsBlack = false;
+    const styled = candles.map((c, i) => {
+      if (i < 20) return c;
+      let sum = 0;
+      for (let j = i - 20; j < i; j++) sum += Number(candles[j].volume || 0);
+      const avgVol = sum / 20;
+      if (avgVol > 0 && Number(c.volume || 0) > avgVol * 2.0) {
+        if (i >= candles.length - 2) lastIsBlack = true;
+        return {
+          ...c,
+          color: "#020617",
+          borderColor: "#f8fafc",
+          wickColor: "#f8fafc",
+        };
+      }
+      return c;
+    });
+    return { styled, lastIsBlack };
+  }
+
+  function applyPlanProOverlay(data) {
+    const candles = data.candles || [];
+    if (candles.length < 5) return;
+
+    const lastClose = Number(candles[candles.length - 1].close);
+    const atr = calcATR(candles, 14) || lastClose * 0.015;
+
+    // EMA 50 / 100 / 200 & VWAP
+    const ema50 = calcEMA(candles, 50);
+    const ema100 = calcEMA(candles, 100);
+    const ema200 = calcEMA(candles, 200);
+    const vwap = calcVWAP(candles);
+
+    if (ema50Series) ema50Series.setData(ema50);
+    if (ema100Series) ema100Series.setData(ema100);
+    if (ema200Series) ema200Series.setData(ema200);
+    if (vwapSeries) vwapSeries.setData(vwap);
+
+    const lastE50 = ema50.length ? ema50[ema50.length - 1].value : null;
+    const lastE100 = ema100.length ? ema100[ema100.length - 1].value : null;
+    const lastE200 = ema200.length ? ema200[ema200.length - 1].value : null;
+    const lastVwap = vwap.length ? vwap[vwap.length - 1].value : null;
+
+    // تلوين شموع السيولة السوداء
+    const { styled, lastIsBlack } = styleBlackLiquidityCandles(candles);
+    candleSeries.setData(styled);
+
+    // الوقف الأساسي (Swing Low * 0.995 أو close - ATR * 1.5)
+    const swingLookback = candles.slice(-25);
+    const swingLow = Math.min(...swingLookback.map(c => c.low));
+    const hasStruct = swingLow < lastClose * 0.985;
+    const finalStop = hasStruct ? Number((swingLow * 0.995).toFixed(2)) : Number((lastClose - atr * 1.5).toFixed(2));
+
+    // الوقف المتحرك (lowest(low, 6) - ATR * 0.25)
+    const recent6 = candles.slice(-6);
+    const liveStop = Number((Math.min(...recent6.map(c => c.low)) - atr * 0.25).toFixed(2));
+
+    // أهداف Plan Pro المتدرجة (TP1 / TP2 / TP3)
+    const stepMult = currentTF === "1wk" ? 1.4 : (currentTF === "1d" ? 0.9 : 1.5);
+    const step = atr * stepMult;
+    const tp1 = Number((lastClose + step).toFixed(2));
+    const tp2 = Number((lastClose + step * 2).toFixed(2));
+    const tp3 = Number((lastClose + step * 3).toFixed(2));
+
+    // إعادة رسم الخطوط بدون تكرار
+    clearPriceLines();
+
+    (data.resistances || []).forEach((r, i) => {
+      addPriceLine({ price: r, color: "#ef4444", lineWidth: 1, lineStyle: 2, title: `R${i + 1}` });
+    });
+    (data.supports || []).forEach((s, i) => {
+      addPriceLine({ price: s, color: "#22c55e", lineWidth: 1, lineStyle: 2, title: `S${i + 1}` });
+    });
+
+    // الوقف الأساسي
+    addPriceLine({
+      price: finalStop, color: "#dc2626", lineWidth: 2, lineStyle: 0, title: "وقف أساسي"
+    });
+    // الوقف المتحرك
+    addPriceLine({
+      price: liveStop, color: "#ff6d00", lineWidth: 2, lineStyle: 1, title: "وقف متحرك"
+    });
+    // أهداف Plan Pro
+    [tp1, tp2, tp3].forEach((lvl, idx) => {
+      const broken = lastClose > lvl;
+      addPriceLine({
+        price: lvl,
+        color: broken ? "#089981" : "#22c55e",
+        lineWidth: idx === 0 ? 1 : 1,
+        lineStyle: idx === 2 ? 3 : 2,
+        title: broken ? `دعم ${idx + 1}` : `TP${idx + 1}`,
+      });
+    });
+
+    // حساب سكور الكونفلونس المبسط
+    let score = 0;
+    if (lastVwap !== null && lastClose >= lastVwap) score += 2;
+    if (lastE50 !== null && lastClose >= lastE50) score += 2;
+    if (lastE100 !== null && lastClose >= lastE100) score += 1;
+    if (lastE200 !== null && lastClose >= lastE200) score += 1;
+    if (lastClose > finalStop) score += 1;
+    if (lastIsBlack) score += 2;
+
+    const confEl = document.getElementById("confBadge");
+    if (score >= 5) {
+      confEl.className = "badge ok";
+      confEl.innerText = `ENTRY ✅ (${score}/9)`;
+    } else {
+      confEl.className = "badge wait";
+      confEl.innerText = `انتظار (${score}/9)`;
+    }
+
+    const vwapEl = document.getElementById("vwapBadge");
+    if (lastVwap !== null) {
+      const above = lastClose >= lastVwap;
+      vwapEl.innerText = `VWAP: $${lastVwap.toFixed(2)} ${above ? "↑" : "↓"}`;
+      vwapEl.style.color = above ? "#22c55e" : "#ef4444";
+    } else {
+      vwapEl.innerText = "VWAP: غير متاح";
+      vwapEl.style.color = "#9ca3af";
+    }
+
+    document.getElementById("liveStopBadge").innerText = `وقف متحرك: $${liveStop.toFixed(2)}`;
+    document.getElementById("finalStopBadge").innerText = `وقف أساسي: $${finalStop.toFixed(2)}`;
+    document.getElementById("tpBadge").innerText = `TP1: $${tp1.toFixed(2)} | TP2: $${tp2.toFixed(2)}`;
   }
 
   window.addEventListener("resize", () => {
@@ -202,21 +462,7 @@
       if (data.error || requestedTicker !== currentTicker || requestedTF !== currentTF) return;
 
       initChart();
-
-      candleSeries.setData(data.candles);
-      ema9Series.setData(data.ema9);
-      ema20Series.setData(data.ema20);
-
-      data.resistances.forEach((r, i) => {
-        candleSeries.createPriceLine({
-          price: r, color: "#ef4444", lineWidth: 1, lineStyle: 2, title: `R${i+1}`
-        });
-      });
-      data.supports.forEach((s, i) => {
-        candleSeries.createPriceLine({
-          price: s, color: "#22c55e", lineWidth: 1, lineStyle: 2, title: `S${i+1}`
-        });
-      });
+      applyPlanProOverlay(data);
 
       document.getElementById("livePrice").innerText = `$${data.close} ${data.live_tag ? '[' + data.live_tag + ']' : ''}`;
       document.getElementById("rsiBadge").innerText = `RSI: ${data.rsi}`;
@@ -254,11 +500,7 @@
         if (data.error || !data.candles || !data.candles.length) return;
         if (requestedTicker !== currentTicker || requestedTF !== currentTF) return;
 
-        const lastCandle = data.candles[data.candles.length - 1];
-        candleSeries.update(lastCandle);
-
-        if (data.ema9 && data.ema9.length) ema9Series.update(data.ema9[data.ema9.length - 1]);
-        if (data.ema20 && data.ema20.length) ema20Series.update(data.ema20[data.ema20.length - 1]);
+        applyPlanProOverlay(data);
 
         document.getElementById("livePrice").innerText = `$${data.close} ${data.live_tag ? '[' + data.live_tag + ']' : ''}`;
         document.getElementById("rsiBadge").innerText = `RSI: ${data.rsi}`;
