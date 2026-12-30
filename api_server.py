@@ -46,12 +46,14 @@ def is_post_market() -> bool:
 
 
 def fetch_tv_postmarket(signal: str = "ta_topgainers", limit: int = 12):
-    """جلب الأسهم المتحركة في جلسة ما بعد السوق من TradingView بنفس صيغة Finviz"""
+    """جلب الأسهم المتحركة بعد السوق من TradingView مع استبعاد OTC وأسهم $0.00"""
     url = "https://scanner.tradingview.com/america/scan"
 
     filters = [
         {"left": "type", "operation": "equal", "right": "stock"},
         {"left": "subtype", "operation": "equal", "right": "common"},
+        {"left": "exchange", "operation": "in_range", "right": ["NASDAQ", "NYSE", "AMEX"]},
+        {"left": "close", "operation": "greater", "right": 0.1},
         {"left": "postmarket_change", "operation": "nempty"},
         {"left": "postmarket_volume", "operation": "greater", "right": 10000},
     ]
@@ -82,7 +84,7 @@ def fetch_tv_postmarket(signal: str = "ta_topgainers", limit: int = 12):
             "price_52_week_high",
         ],
         "sort": {"sortBy": sort_by, "sortOrder": "desc"},
-        "range": [0, limit],
+        "range": [0, limit * 2],
     }
 
     try:
@@ -100,11 +102,18 @@ def fetch_tv_postmarket(signal: str = "ta_topgainers", limit: int = 12):
             chg = d[3]
             if price is None or chg is None:
                 continue
+            price_f = float(price)
+            chg_f = float(chg)
+            # تجاهل أسهم $0.00 أو النسب الوهمية
+            if price_f < 0.1 or abs(chg_f) > 5000:
+                continue
             stocks.append({
                 "ticker": ticker,
-                "price": round(float(price), 2),
-                "change": f"+{float(chg):.2f}%" if float(chg) >= 0 else f"{float(chg):.2f}%",
+                "price": round(price_f, 2),
+                "change": f"+{chg_f:.2f}%" if chg_f >= 0 else f"{chg_f:.2f}%",
             })
+            if len(stocks) >= limit:
+                break
         return stocks
     except Exception:
         return []
@@ -173,14 +182,17 @@ def serve_home():
 
 @app.get("/api/scanner")
 def api_scanner(signal: str = "ta_topgainers", limit: int = 12):
-    """جلب قائمة الأسهم المتحركة: TradingView بعد الإغلاق، وFinviz في باقي الأوقات"""
+    """جلب نفس قائمة الأسهم الدقيقة الموجودة في بوت التلغرام (Finviz أولاً)"""
+    stocks, source = fetch_finviz(signal, limit=limit)
+    if stocks:
+        return {"signal": signal, "source": source, "stocks": stocks}
+
     if is_post_market():
         stocks = fetch_tv_postmarket(signal, limit=limit)
         if stocks:
             return {"signal": signal, "source": "tradingview_post", "stocks": stocks}
 
-    stocks, source = fetch_finviz(signal, limit=limit)
-    return {"signal": signal, "source": source, "stocks": stocks}
+    return {"signal": signal, "source": source, "stocks": []}
 
 
 @app.get("/api/stock/{ticker}")
