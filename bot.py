@@ -469,7 +469,106 @@ class FinvizNewsParser(HTMLParser):
             self.buf.append(data)
 
 
-# --- جلب الأسهم المتحركة مجاناً عبر TradingView Scanner المفلتر (بدون حظر 403) ---
+# --- محلل جدول نتائج Finviz ---
+class FinvizScreenerParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.in_table = False
+        self.in_row = False
+        self.in_cell = False
+        self.rows = []
+        self.current_row = []
+        self.cell_buf = []
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        cls = a.get("class", "")
+        if tag == "table" and ("screener_table" in cls or "table-light" in cls):
+            self.in_table = True
+        elif self.in_table and tag == "tr":
+            self.in_row = True
+            self.current_row = []
+        elif self.in_row and tag == "td":
+            self.in_cell = True
+            self.cell_buf = []
+
+    def handle_endtag(self, tag):
+        if tag == "table" and self.in_table:
+            self.in_table = False
+        elif tag == "tr" and self.in_row:
+            self.in_row = False
+            if len(self.current_row) >= 10:
+                self.rows.append(self.current_row)
+        elif tag == "td" and self.in_cell:
+            self.in_cell = False
+            text = " ".join("".join(self.cell_buf).split()).strip()
+            self.current_row.append(text)
+
+    def handle_data(self, data):
+        if self.in_cell:
+            self.cell_buf.append(data)
+
+
+def fetch_finviz_direct(signal="ta_topgainers", limit=12):
+    url = f"https://finviz.com/screener.ashx?v=111&s={signal}"
+    session_name = get_current_session_key()
+    min_vol = get_min_volume(session_name)
+
+    try:
+        client = _scraper if _scraper is not None else finviz_session
+        r = client.get(url, headers=FINVIZ_HEADERS, timeout=12)
+        if r.status_code != 200:
+            print(f"⚠️ Finviz direct status {r.status_code} ({signal}) — switching to TradingView", flush=True)
+            return []
+
+        parser = FinvizScreenerParser()
+        parser.feed(r.text)
+
+        stocks = []
+        seen = set()
+        for cols in parser.rows:
+            if len(cols) < 11:
+                continue
+            t = cols[1].upper().strip()
+            if not t or t in seen or len(t) > 5 or not t.isalpha():
+                continue
+
+            price = to_float(cols[8])
+            chg_val = to_float(cols[9])
+            vol_val = to_float(cols[10])
+            if price is None or price < 0.10:
+                continue
+            if chg_val is None or abs(chg_val) > 5000:
+                continue
+            if vol_val is None or vol_val < min_vol:
+                continue
+
+            sector = cols[3] or "-"
+            industry = cols[4] or "-"
+            if is_excluded_sector({"sector": sector, "industry": industry}):
+                continue
+
+            seen.add(t)
+            item = {
+                "ticker": t,
+                "price": round(price, 2),
+                "change": f"{chg_val:+.2f}%",
+                "volume": f"{int(vol_val):,}",
+                "sector": sector,
+                "industry": industry,
+            }
+            _last_stocks_cache[t] = item
+            stocks.append(item)
+            if len(stocks) >= limit:
+                break
+
+        return stocks
+    except Exception as e:
+        print(f"⚠️ Finviz direct error ({signal}): {e} — switching to TradingView", flush=True)
+        return []
+
+
+# --- جلب الأسهم المتحركة مجاناً عبر TradingView Scanner المفلتر (Fallback تلقائي) ---
 def fetch_tradingview_scanner(signal="ta_topgainers", limit=12):
     now = time.time()
     cached = _signal_cache.get(signal)
@@ -480,7 +579,6 @@ def fetch_tradingview_scanner(signal="ta_topgainers", limit=12):
     session_name = get_current_session_key()
     min_vol = get_min_volume(session_name)
 
-    # فلاتر صارمة: NASDAQ/NYSE/AMEX فقط، سعر >= 0.10، بدون أسهم OTC أو حجم صفري
     filters = [
         {"left": "exchange", "operation": "in_range", "right": ["NASDAQ", "NYSE", "AMEX"]},
         {"left": "close", "operation": "greater", "right": 0.10},
@@ -570,8 +668,21 @@ def fetch_tradingview_scanner(signal="ta_topgainers", limit=12):
     return [], "TradingView"
 
 
-# --- الدالة الموحدة التي يعتمد عليها bot.py و api_server.py ---
+# --- الدالة الموحدة: Finviz أولاً عبر cloudscraper ثم Fallback تلقائي إلى TradingView ---
 def fetch_finviz(signal, limit=12):
+    now = time.time()
+    cached = _signal_cache.get(signal)
+    if cached and (now - cached[0]) < 60:
+        return cached[1], cached[2]
+
+    # 1. المحاولة الأولى من Finviz عبر cloudscraper
+    fv_stocks = fetch_finviz_direct(signal, limit=limit)
+    if fv_stocks:
+        _signal_cache[signal] = (now, fv_stocks, "Finviz")
+        save_signal_cache(signal, fv_stocks)
+        return fv_stocks, "Finviz"
+
+    # 2. التحويل التلقائي (Fallback) إلى TradingView Scanner في حال الحظر 403
     return fetch_tradingview_scanner(signal, limit=limit)
 
 
@@ -887,8 +998,8 @@ def generate_analysis_chart(ticker, tf_key="1d"):
             spine.set_color("#1f2937")
             spine.set_linewidth(0.8)
 
-    ax.fill_between(xs, ema8, ema21, where=(ema8 >= ema21), color=up_color, alpha=0.12, interpolate=True, zorder=1)
-    ax.fill_between(xs, ema8, ema21, where=(ema8 < ema21), color=down_color, alpha=0.12, interpolate=True, zorder=1)
+    ax.fill_between(xs, ema8, ema21, where=(ema8 >= ema21), color=up_color, alpha=0.18, interpolate=True, zorder=1)
+    ax.fill_between(xs, ema8, ema21, where=(ema8 < ema21), color=down_color, alpha=0.18, interpolate=True, zorder=1)
 
     ax.plot(xs, ema50, color="#3b82f6", linewidth=1.15, alpha=0.9, zorder=2)
     ax.plot(xs, ema100, color="#f59e0b", linewidth=1.15, alpha=0.9, zorder=2)
