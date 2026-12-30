@@ -138,6 +138,7 @@ jobs:
           CHAT_ID: ${{ secrets.CHAT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+          MASSIVE_API_KEY: ${{ secrets.MASSIVE_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
           ENABLE_AI_ANALYSIS: ${{ vars.ENABLE_AI_ANALYSIS || 'true' }}
           AI_MAX_ALERTS_PER_CYCLE: ${{ vars.AI_MAX_ALERTS_PER_CYCLE || '5' }}
