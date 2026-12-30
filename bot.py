@@ -44,6 +44,7 @@ if not BOT_TOKEN:
     raise ValueError("يرجى ضبط متغير BOT_TOKEN أولاً.")
 
 TG_API = f"https://api.telegram.org/bot{BOT_TOKEN}"
+CACHE_FILE = "finviz_cache.json"
 
 FINVIZ_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -75,7 +76,6 @@ SEC_FORM_NAMES = {
     "DEF 14A": "بيان الجمعية العمومية",
 }
 
-# --- فواصل الشارت والأزرار الأصلية (لا تتغير) ---
 TF_CONFIG = {
     "15m": {"label": "15m", "ar": "15 دقيقة", "period": "5d", "interval": "15m", "resample": None, "bars": 80},
     "2h":  {"label": "2H",  "ar": "ساعتين",   "period": "30d", "interval": "60m", "resample": "2h", "bars": 80},
@@ -114,6 +114,31 @@ _last_stocks_cache = {}
 _extra_info_cache = {}
 
 
+# --- دوال الكاش المشترك (finviz_cache.json) ---
+def save_signal_cache(signal, stocks):
+    try:
+        data = {}
+        if os.path.exists(CACHE_FILE):
+            with open(CACHE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        data[signal] = {"ts": time.time(), "stocks": stocks}
+        with open(CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+    except Exception as e:
+        print(f"⚠️ Cache save error: {e}", flush=True)
+
+
+def load_signal_cache(signal):
+    try:
+        if os.path.exists(CACHE_FILE):
+            with open(CACHE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data.get(signal, {}).get("stocks", [])
+    except Exception as e:
+        print(f"⚠️ Cache load error: {e}", flush=True)
+    return []
+
+
 # --- دوال مساعدة ---
 def to_float(value):
     if value is None:
@@ -135,7 +160,6 @@ def to_float(value):
 
 
 def get_current_session_key():
-    """تحديد الجلسة الحالية بتوقيت نيويورك"""
     now_ny = datetime.now(pytz.timezone("America/New_York"))
     if now_ny.weekday() >= 5:
         return "Main Session"
@@ -174,19 +198,10 @@ def translate_ar(text):
 
     text = text.strip()
 
-    # 1) المحاولة عبر Google Translate API المباشر (الأسرع والأكثر استقراراً)
     try:
         url = "https://translate.googleapis.com/translate_a/single"
-        params = {
-            "client": "gtx",
-            "sl": "auto",
-            "tl": "ar",
-            "dt": "t",
-            "q": text,
-        }
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-        }
+        params = {"client": "gtx", "sl": "auto", "tl": "ar", "dt": "t", "q": text}
+        headers = {"User-Agent": FINVIZ_HEADERS["User-Agent"]}
         r = requests.get(url, params=params, headers=headers, timeout=10)
         if r.status_code == 200:
             data = r.json()
@@ -196,7 +211,6 @@ def translate_ar(text):
     except Exception as e:
         print(f"⚠️ Translate GTX Error: {e}", flush=True)
 
-    # 2) المحاولة عبر deep_translator كبديل أول
     if HAS_TRANSLATOR and GoogleTranslator is not None:
         for _ in range(2):
             try:
@@ -207,7 +221,6 @@ def translate_ar(text):
                 print(f"⚠️ deep_translator Error: {e}", flush=True)
                 time.sleep(0.3)
 
-    # 3) المحاولة عبر MyMemory API كبديل مجاني أخير
     try:
         mm_url = "https://api.mymemory.translated.net/get"
         r = requests.get(mm_url, params={"q": text, "langpair": "en|ar"}, timeout=10)
@@ -235,7 +248,6 @@ def get_sec_desc(form_name):
 
 
 def fetch_short_and_splits(ticker):
-    """جلب Short Interest وأيام التغطية + آخر تقسيم وعدد التقسيمات السابقة (yfinance + Finviz + Massive)"""
     now = time.time()
     if ticker in _extra_info_cache and now - _extra_info_cache[ticker][0] < 1800:
         return _extra_info_cache[ticker][1]
@@ -247,7 +259,6 @@ def fetch_short_and_splits(ticker):
     last_split_text = "لا يوجد تقسيم مسجل"
     split_count = 0
 
-    # 1) المحاولة الأولى: yfinance
     try:
         tk = yf.Ticker(ticker)
         info = tk.info or {}
@@ -282,7 +293,6 @@ def fetch_short_and_splits(ticker):
     except Exception as e:
         print(f"⚠️ yfinance short/splits error ({ticker}): {e}", flush=True)
 
-    # 2) المحاولة الثانية (الأقوى للشورت): Finviz Quote Page
     if short_shares is None or days_to_cover is None:
         try:
             r_fv = finviz_session.get(f"https://finviz.com/quote.ashx?t={ticker}", timeout=10)
@@ -302,7 +312,6 @@ def fetch_short_and_splits(ticker):
         except Exception as e:
             print(f"⚠️ Finviz short error ({ticker}): {e}", flush=True)
 
-    # 3) المحاولة الثالثة للتقسيمات عبر MASSIVE_API_KEY
     if MASSIVE_API_KEY and split_count == 0:
         try:
             r_sp = requests.get(
@@ -355,7 +364,6 @@ def fetch_short_and_splits(ticker):
     return out
 
 
-# --- جلب السعر اللحظي الفعلي (Pre-Market / After-Hours / Live) ---
 def fetch_true_prepost_price(ticker):
     try:
         url = (
@@ -385,7 +393,6 @@ def fetch_true_prepost_price(ticker):
     return None, None
 
 
-# --- دوال Finnhub API (أسعار لحظية + أخبار رسمية) ---
 def fetch_finnhub_quote(ticker):
     if not FINNHUB_API_KEY:
         return None
@@ -493,9 +500,8 @@ class FinvizNewsParser(HTMLParser):
             self.buf.append(data)
 
 
-# --- جلب الأسهم المتحركة (Finviz فقط) ---
+# --- جلب الأسهم المتحركة (Finviz فقط + حفظ وقراءة الكاش المشترك) ---
 def fetch_finviz(signal, limit=12):
-    """جلب دقيق من Finviz فقط مع الكاش لمنع أي بدائل غير موثوقة أو أسهم $0.00"""
     now = time.time()
     cached = _signal_cache.get(signal)
     if cached and (now - cached[0]) < 60:
@@ -569,9 +575,18 @@ def fetch_finviz(signal, limit=12):
 
     if stocks:
         _signal_cache[signal] = (now, stocks, "Finviz")
-    elif cached:
+        save_signal_cache(signal, stocks)
+        return stocks, "Finviz"
+
+    # عند فشل الجلب: اقرأ من الكاش بالذاكرة أو من الملف المشترك finviz_cache.json
+    if cached:
         return cached[1], cached[2]
-    return stocks, "Finviz"
+
+    file_stocks = load_signal_cache(signal)
+    if file_stocks:
+        return file_stocks[:limit], "Finviz (Cache)"
+
+    return [], "Finviz"
 
 
 def get_stock_info_fallback(ticker):
@@ -717,7 +732,6 @@ def fetch_sec(ticker):
     return out
 
 
-# --- حساب RSI و ATR(14) و VWAP المطابقة لسكربت Plan Pro v30 ---
 def compute_rsi(series, period=14):
     delta = series.diff()
     gain = delta.clip(lower=0).ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
@@ -744,7 +758,6 @@ def compute_vwap(df):
     return (tp * vol).cumsum() / cum_vol
 
 
-# --- توليد الشارت المطور ---
 def generate_analysis_chart(ticker, tf_key="1d"):
     cfg = TF_CONFIG.get(tf_key, TF_CONFIG["1d"])
     df = yf.Ticker(ticker).history(period=cfg["period"], interval=cfg["interval"])
@@ -1284,7 +1297,6 @@ def run_bot():
                     chat_id = msg["chat"]["id"]
                     raw_txt = (msg.get("text") or "").strip()
                     txt = raw_txt.lower()
-                    print(f"📩 رسالة واردة من {chat_id}: {raw_txt}", flush=True)
 
                     if txt in {"/start", "/radar", "رادار", "ابدأ"}:
                         tg_post("sendMessage", {
@@ -1306,7 +1318,6 @@ def run_bot():
                     data = cq.get("data", "")
                     chat_id = cq["message"]["chat"]["id"]
                     msg_id = cq["message"]["message_id"]
-                    print(f"🔘 ضغطة زر من {chat_id}: {data}", flush=True)
 
                     if data == "menu":
                         tg_post("editMessageText", {
