@@ -1,3 +1,136 @@
+name: Stock Finviz & SEC Radar
+
+on:
+  schedule:
+    # تغطية نافذة السوق الأمريكي (03:55 إلى 20:05 بتوقيت نيويورك) عبر الصيف والشتاء
+    - cron: '*/5 7-23 * * 1-5'
+    - cron: '*/5 0-2 * * 2-6'
+
+  workflow_dispatch:
+    inputs:
+      force_run:
+        description: "تشغيل حتى لو كان السوق مغلقاً حالياً"
+        required: false
+        type: boolean
+        default: true
+      session_override:
+        description: "تحديد الجلسة يدوياً (أو اتركه AUTO للتحديد التلقائي)"
+        required: false
+        type: choice
+        default: "AUTO"
+        options:
+          - "AUTO"
+          - "PRE_MARKET"
+          - "REGULAR"
+          - "AFTER_HOURS"
+      script_to_run:
+        description: "اختر السكربت المطلوب تشغيله"
+        required: false
+        type: choice
+        default: "bot.py"
+        options:
+          - "bot.py"
+          - "main.py"
+
+concurrency:
+  group: stock-radar
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  run-radar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    steps:
+      - name: Check US Market Hours & Session
+        id: market_check
+        env:
+          FORCE_RUN: ${{ inputs.force_run }}
+          SESSION_OVERRIDE: ${{ inputs.session_override }}
+        run: |
+          python3 - <<'EOF'
+          import datetime, os
+          from zoneinfo import ZoneInfo
+
+          ny_tz = ZoneInfo("America/New_York")
+          now_ny = datetime.datetime.now(ny_tz)
+          weekday = now_ny.weekday()  # 0=Mon .. 4=Fri
+          current_time = now_ny.time()
+
+          early_start = datetime.time(3, 40)
+          pre_start = datetime.time(3, 55)
+          reg_start = datetime.time(9, 30)
+          after_start = datetime.time(16, 0)
+          market_close = datetime.time(20, 5)
+
+          is_market_window = (weekday < 5) and (early_start <= current_time <= market_close)
+          force_run = os.environ.get("FORCE_RUN", "false").lower() == "true"
+          override = (os.environ.get("SESSION_OVERRIDE") or "AUTO").strip().upper()
+
+          if pre_start <= current_time < reg_start:
+              detected_session = "PRE_MARKET"
+          elif reg_start <= current_time < after_start:
+              detected_session = "REGULAR"
+          elif after_start <= current_time <= market_close:
+              detected_session = "AFTER_HOURS"
+          else:
+              detected_session = "CLOSED"
+
+          session = override if override in {"PRE_MARKET", "REGULAR", "AFTER_HOURS"} else detected_session
+          should_run = is_market_window or force_run
+
+          if should_run:
+              run_end = now_ny.replace(hour=20, minute=10, second=0, microsecond=0)
+              remaining = int((run_end - now_ny).total_seconds())
+              if is_market_window and remaining > 60:
+                  max_run = max(60, min(20400, remaining))
+              else:
+                  max_run = 3600
+          else:
+              max_run = 0
+
+          ny_time_str = now_ny.strftime("%Y-%m-%d %H:%M:%S %Z")
+          ny_date_str = now_ny.strftime("%Y-%m-%d")
+
+          print(f"NY Time: {ny_time_str} | Session: {session} | Should Run: {should_run} | Run Seconds: {max_run}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"should_run={str(should_run).lower()}\n")
+              f.write(f"session={session}\n")
+              f.write(f"max_run={max_run}\n")
+              f.write(f"ny_date={ny_date_str}\n")
+          EOF
+
+      - name: Checkout Repository
+        if: steps.market_check.outputs.should_run == 'true'
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        if: steps.market_check.outputs.should_run == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Restore Radar State
+        if: steps.market_check.outputs.should_run == 'true'
+        uses: actions/cache@v4
+        with:
+          path: radar_state.json
+          key: radar-state-${{ steps.market_check.outputs.ny_date }}-${{ steps.market_check.outputs.session }}-${{ github.run_number }}
+          restore-keys: |
+            radar-state-${{ steps.market_check.outputs.ny_date }}-${{ steps.market_check.outputs.session }}-
+            radar-state-${{ steps.market_check.outputs.ny_date }}-
+
+      - name: Install Dependencies
+        if: steps.market_check.outputs.should_run == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests urllib3 pytz yfinance deep-translator pillow matplotlib cloudscraper numpy flask
+
       - name: Run Radar Script
         if: steps.market_check.outputs.should_run == 'true'
         env:
