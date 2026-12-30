@@ -86,7 +86,7 @@
       position: relative;
     }
 
-    .bottom-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; min-height: 120px; max-height: 165px; }
+    .bottom-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; min-height: 120px; max-height: 185px; }
     .card {
       background: #111827; border: 1px solid #1f2937; border-radius: 8px;
       padding: 8px 12px; overflow-y: auto; font-size: 12px; line-height: 1.6;
@@ -159,7 +159,8 @@
         <div id="newsBox">جاري التحميل...</div>
       </div>
       <div class="card">
-        <h4>🏛️ آخر إفصاحات SEC الرسمية</h4>
+        <h4>🩳 الشورت والتقسيمات & 🏛️ إفصاحات SEC</h4>
+        <div id="extraBox" style="margin-bottom:6px; padding-bottom:6px; border-bottom:1px solid #1f2937;"></div>
         <div id="secBox">جاري التحميل...</div>
       </div>
     </div>
@@ -512,12 +513,16 @@
   async function loadDetails() {
     const requestedTicker = currentTicker;
     document.getElementById("newsBox").innerText = "جاري جلب الخبر...";
+    document.getElementById("extraBox").innerHTML = "";
     document.getElementById("secBox").innerText = "جاري جلب الإفصاحات...";
     try {
       const res = await fetch(`/api/stock/${requestedTicker}`);
       const data = await res.json();
       if (requestedTicker !== currentTicker) return;
       document.getElementById("newsBox").innerText = data.news;
+      if (data.short_line || data.splits_line) {
+        document.getElementById("extraBox").innerHTML = `${data.short_line || ""}<br>${(data.splits_line || "").replace(/\n/g, "<br>")}`;
+      }
       document.getElementById("secBox").innerHTML = data.sec_summary.replace(/\n/g, "<br>");
     } catch (e) {
       console.log("Details load error:", e);
