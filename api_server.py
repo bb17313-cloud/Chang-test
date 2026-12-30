@@ -1,18 +1,15 @@
 import time
-from datetime import datetime
-from zoneinfo import ZoneInfo
-
 import numpy as np
 import yfinance as yf
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
-# استيراد الدوال الموجودة في bot.py
 from bot import (
     TF_CONFIG,
     compute_rsi,
     fetch_finviz,
+    load_signal_cache,
     fetch_news,
     fetch_sec,
     fetch_short_and_splits,
@@ -23,7 +20,6 @@ from bot import (
 
 app = FastAPI(title="منصة الرادار - API")
 
-# السماح لواجهة الويب بالاتصال بالسيرفر
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -31,13 +27,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# كاش مؤقت لحسابات Triple Power (شهري / أسبوعي / يومي) لتسريع الاستجابة
 _tp_cache = {}
-TP_CACHE_TTL = 300  # 5 دقائق
+TP_CACHE_TTL = 300
 
 
 def _get_qual_low_from_df(df, current_price: float, body_ratio: float = 0.55):
-    """إيجاد قاع آخر شمعة صاعدة معتبرة (body / range >= body_ratio) مطابقة للسكربت"""
     if df is None or df.empty:
         return None
     for i in range(len(df) - 1, -1, -1):
@@ -55,7 +49,6 @@ def _get_qual_low_from_df(df, current_price: float, body_ratio: float = 0.55):
 
 
 def compute_triple_power_stops(ticker: str, current_price: float, body_ratio: float = 0.55):
-    """حساب مستويات Triple Power Pro (شهري M / أسبوعي W / يومي D) مع كاش ذكي"""
     now = time.time()
     cached = _tp_cache.get(ticker)
     if cached and (now - cached["ts"]) < TP_CACHE_TTL:
@@ -93,20 +86,22 @@ def compute_triple_power_stops(ticker: str, current_price: float, body_ratio: fl
 
 @app.get("/")
 def serve_home():
-    """فتح واجهة المنصة مباشرة عند زيارة الرابط"""
     return FileResponse("index.html")
 
 
 @app.get("/api/scanner")
 def api_scanner(signal: str = "ta_topgainers", limit: int = 12):
-    """جلب الأسهم من Finviz فقط لتتطابق تماماً مع بوت التلغرام"""
+    """جلب الأسهم من Finviz فقط مع الرجوع للكاش المشترك finviz_cache.json عند الحظر"""
     stocks, source = fetch_finviz(signal, limit=limit)
-    return {"signal": signal, "source": "Finviz", "stocks": stocks or []}
+    if not stocks:
+        stocks = load_signal_cache(signal)[:limit]
+        if stocks:
+            source = "Finviz (Cache)"
+    return {"signal": signal, "source": source, "stocks": stocks or []}
 
 
 @app.get("/api/stock/{ticker}")
 def api_stock_details(ticker: str):
-    """جلب بطاقة السهم: السعر اللحظي، آخر خبر مترجم، الشورت والتقسيمات، إفصاحات SEC"""
     t = ticker.upper().strip()
     info = get_stock_info_fallback(t) or {"ticker": t, "price": 0, "change": "0%", "volume": "-"}
     news = fetch_news(t)
@@ -125,7 +120,6 @@ def api_stock_details(ticker: str):
 
 @app.get("/api/candles/{ticker}")
 def api_candles(ticker: str, tf: str = "15m"):
-    """جلب الشموع (شاملة الفوليوم) + الدعوم والمقاومات + RSI + Triple Power M/W/D"""
     t = ticker.upper().strip()
 
     if tf == "1m":
