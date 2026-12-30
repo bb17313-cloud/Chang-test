@@ -169,26 +169,51 @@ def translate_ar(text):
     if not text or text == "لا يوجد خبر حديث":
         return "لا يوجد خبر حديث"
 
+    text = text.strip()
+
+    # 1) المحاولة عبر Google Translate API المباشر (الأسرع والأكثر استقراراً)
+    try:
+        url = "https://translate.googleapis.com/translate_a/single"
+        params = {
+            "client": "gtx",
+            "sl": "auto",
+            "tl": "ar",
+            "dt": "t",
+            "q": text,
+        }
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        }
+        r = requests.get(url, params=params, headers=headers, timeout=10)
+        if r.status_code == 200:
+            data = r.json()
+            translated = "".join(part[0] for part in data[0] if part and part[0]).strip()
+            if translated and translated.lower() != text.lower():
+                return translated
+    except Exception as e:
+        print(f"⚠️ Translate GTX Error: {e}", flush=True)
+
+    # 2) المحاولة عبر deep_translator كبديل أول
     if HAS_TRANSLATOR and GoogleTranslator is not None:
         for _ in range(2):
             try:
                 t = GoogleTranslator(source="auto", target="ar").translate(text)
-                if t and isinstance(t, str) and t.strip() and t.strip() != text.strip():
+                if t and isinstance(t, str) and t.strip() and t.strip().lower() != text.lower():
                     return t.strip()
-            except Exception:
+            except Exception as e:
+                print(f"⚠️ deep_translator Error: {e}", flush=True)
                 time.sleep(0.3)
 
+    # 3) المحاولة عبر MyMemory API كبديل مجاني أخير
     try:
-        url = "https://translate.googleapis.com/translate_a/single"
-        params = {"client": "gtx", "sl": "auto", "tl": "ar", "dt": "t", "q": text}
-        r = requests.get(url, params=params, timeout=10)
+        mm_url = "https://api.mymemory.translated.net/get"
+        r = requests.get(mm_url, params={"q": text, "langpair": "en|ar"}, timeout=10)
         if r.status_code == 200:
-            data = r.json()
-            translated = "".join(part[0] for part in data[0] if part and part[0])
-            if translated.strip():
-                return translated.strip()
-    except Exception:
-        pass
+            t = r.json().get("responseData", {}).get("translatedText", "").strip()
+            if t and t.lower() != text.lower():
+                return t
+    except Exception as e:
+        print(f"⚠️ MyMemory Error: {e}", flush=True)
 
     return text
 
@@ -635,7 +660,8 @@ def fetch_news(ticker):
 
     fh_news = fetch_finnhub_news(ticker)
     if fh_news:
-        _news_cache[ticker] = (now, fh_news)
+        if any("\u0600" <= ch <= "\u06FF" for ch in fh_news):
+            _news_cache[ticker] = (now, fh_news)
         return fh_news
 
     news = "لا يوجد خبر حديث"
@@ -652,7 +678,10 @@ def fetch_news(ticker):
                 news = translate_ar(h)
     except Exception:
         pass
-    _news_cache[ticker] = (now, news)
+
+    # لا يُحفظ الخبر في الكاش إلا إذا تمت ترجمته فعلياً إلى العربية
+    if news and news != "لا يوجد خبر حديث" and any("\u0600" <= ch <= "\u06FF" for ch in news):
+        _news_cache[ticker] = (now, news)
     return news
 
 
