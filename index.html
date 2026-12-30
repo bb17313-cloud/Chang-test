@@ -291,18 +291,19 @@
       color: "rgba(239, 68, 68, 0.75)", lineWidth: 1, priceLineVisible: false, lastValueVisible: false
     });
 
+    // إخفاء الخطوط من وسط الشارت والاكتفاء بالرقم الظاهر على المحور الجانبي
     ema50Series = chart.addLineSeries({
-      color: "#3b82f6", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: true, title: "50"
+      color: "#3b82f6", lineWidth: 1.5, lineVisible: false, priceLineVisible: false, lastValueVisible: true, title: "50"
     });
     ema100Series = chart.addLineSeries({
-      color: "#f59e0b", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: true, title: "100"
+      color: "#f59e0b", lineWidth: 1.5, lineVisible: false, priceLineVisible: false, lastValueVisible: true, title: "100"
     });
     ema200Series = chart.addLineSeries({
-      color: "#a855f7", lineWidth: 1.6, priceLineVisible: false, lastValueVisible: true, title: "200"
+      color: "#a855f7", lineWidth: 1.6, lineVisible: false, priceLineVisible: false, lastValueVisible: true, title: "200"
     });
     vwapSeries = chart.addLineSeries({
       color: "#38bdf8", lineWidth: 1.5, lineStyle: LightweightCharts.LineStyle.Dashed,
-      priceLineVisible: false, lastValueVisible: true, title: "VWAP"
+      lineVisible: false, priceLineVisible: false, lastValueVisible: true, title: "VWAP"
     });
 
     // إعادة رسم السحابة تلقائياً عند التحريك أو التكبير أو التصغير
