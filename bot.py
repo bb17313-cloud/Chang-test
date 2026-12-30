@@ -443,37 +443,6 @@ def fetch_finnhub_news(ticker):
     return None
 
 
-class FinvizRowsParser(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.rows, self.current_row, self.cell_id, self.cell_depth, self.cell_text = [], None, None, 0, []
-
-    def handle_starttag(self, tag, attrs):
-        if tag != "div":
-            return
-        a = dict(attrs)
-        if self.cell_id is not None:
-            self.cell_depth += 1
-            return
-        if "data-row-key" in a:
-            self.current_row = {"row_key": a["data-row-key"]}
-            self.rows.append(self.current_row)
-        elif self.current_row is not None and "data-column-id" in a:
-            self.cell_id, self.cell_depth, self.cell_text = a["data-column-id"], 1, []
-
-    def handle_endtag(self, tag):
-        if tag != "div" or self.cell_id is None:
-            return
-        self.cell_depth -= 1
-        if self.cell_depth == 0:
-            self.current_row[self.cell_id] = "".join(self.cell_text).strip()
-            self.cell_id = None
-
-    def handle_data(self, data):
-        if self.cell_id is not None:
-            self.cell_text.append(data)
-
-
 class FinvizNewsParser(HTMLParser):
     def __init__(self):
         super().__init__()
@@ -500,88 +469,110 @@ class FinvizNewsParser(HTMLParser):
             self.buf.append(data)
 
 
-# --- جلب الأسهم المتحركة مباشرة من API رسمي (Polygon / Massive) بدون حظر 403 ---
-def fetch_polygon_gainers(signal="ta_topgainers", limit=12):
-    """جلب الأسهم المتحركة مباشرة من Polygon / Massive Snapshot API"""
-    if not MASSIVE_API_KEY:
-        return [], "Massive API (No Key)"
-
+# --- جلب الأسهم المتحركة مجاناً عبر TradingView Scanner المفلتر (بدون حظر 403) ---
+def fetch_tradingview_scanner(signal="ta_topgainers", limit=12):
     now = time.time()
     cached = _signal_cache.get(signal)
     if cached and (now - cached[0]) < 60:
         return cached[1], cached[2]
 
-    url = "https://api.massive.com/v2/snapshot/locale/us/markets/stocks/gainers"
-    params = {"apiKey": MASSIVE_API_KEY}
+    url = "https://scanner.tradingview.com/america/scan"
+    session_name = get_current_session_key()
+    min_vol = get_min_volume(session_name)
+
+    # فلاتر صارمة: NASDAQ/NYSE/AMEX فقط، سعر >= 0.10، بدون أسهم OTC أو حجم صفري
+    filters = [
+        {"left": "exchange", "operation": "in_range", "right": ["NASDAQ", "NYSE", "AMEX"]},
+        {"left": "close", "operation": "greater", "right": 0.10},
+        {"left": "volume", "operation": "greater", "right": min_vol},
+        {"left": "type", "operation": "equal", "right": "stock"},
+    ]
+
+    if signal == "ta_mostactive":
+        sort_by = {"sortBy": "volume", "sortOrder": "desc"}
+    elif signal == "ta_unusualvolume":
+        sort_by = {"sortBy": "relative_volume_10d_calc", "sortOrder": "desc"}
+    elif signal == "ta_newhigh":
+        filters.append({"left": "change", "operation": "greater", "right": 2})
+        sort_by = {"sortBy": "price_52_week_high", "sortOrder": "desc"}
+    else:  # ta_topgainers
+        filters.append({"left": "change", "operation": "greater", "right": 0})
+        sort_by = {"sortBy": "change", "sortOrder": "desc"}
+
+    payload = {
+        "filter": filters,
+        "options": {"lang": "en"},
+        "markets": ["america"],
+        "symbols": {"query": {"types": []}, "tickers": []},
+        "columns": ["name", "close", "change", "volume", "sector", "industry"],
+        "sort": sort_by,
+        "range": [0, max(limit * 3, 40)],
+    }
+
+    headers = {
+        "User-Agent": FINVIZ_HEADERS["User-Agent"],
+        "Content-Type": "application/json",
+    }
 
     stocks = []
-    min_vol = get_min_volume(get_current_session_key())
-
     try:
-        r = requests.get(url, params=params, timeout=12)
+        r = requests.post(url, json=payload, headers=headers, timeout=15)
         if r.status_code == 200:
-            tickers = r.json().get("tickers", [])
-            for row in tickers:
-                t = str(row.get("ticker", "")).upper().strip()
-                if not t or len(t) > 5 or not t.isalpha():
+            rows = r.json().get("data", [])
+            seen = set()
+            for row in rows:
+                d = row.get("d", [])
+                if len(d) < 4:
                     continue
-
-                day = row.get("day", {}) or {}
-                last_trade = row.get("lastTrade", {}) or {}
-                prev_day = row.get("prevDay", {}) or {}
-
-                price = last_trade.get("p") or day.get("c") or prev_day.get("c") or 0
-                vol = day.get("v") or 0
-                chg_pct = row.get("todaysChangePerc") or 0
-
-                if not price or float(price) < 0.10:
+                t = str(d[0] or "").upper().strip()
+                if not t or t in seen or len(t) > 5 or not t.isalpha():
                     continue
-                if vol < min_vol:
-                    continue
+                seen.add(t)
 
-                price_f = float(price)
-                chg_f = float(chg_pct)
-                if abs(chg_f) > 5000:
+                price = float(d[1] or 0)
+                chg = float(d[2] or 0)
+                vol = int(d[3] or 0)
+                sector = str(d[4] or "-") if len(d) > 4 else "-"
+                industry = str(d[5] or "-") if len(d) > 5 else "-"
+
+                if price < 0.10 or abs(chg) > 5000:
+                    continue
+                if is_excluded_sector({"sector": sector, "industry": industry}):
                     continue
 
                 item = {
                     "ticker": t,
-                    "price": round(price_f, 2),
-                    "change": f"{chg_f:+.2f}%",
-                    "volume": f"{int(vol):,}",
-                    "sector": "-",
-                    "industry": "-",
+                    "price": round(price, 2),
+                    "change": f"{chg:+.2f}%",
+                    "volume": f"{vol:,}",
+                    "sector": sector,
+                    "industry": industry,
                 }
                 _last_stocks_cache[t] = item
                 stocks.append(item)
-
-            if signal in ("ta_mostactive", "ta_unusualvolume"):
-                stocks.sort(key=lambda x: to_float(x["volume"]) or 0, reverse=True)
-            else:
-                stocks.sort(key=lambda x: to_float(x["change"]) or 0, reverse=True)
-
-            stocks = stocks[:limit]
-            if stocks:
-                _signal_cache[signal] = (now, stocks, "Massive API")
-                save_signal_cache(signal, stocks)
-                return stocks, "Massive API"
+                if len(stocks) >= limit:
+                    break
         else:
-            print(f"⚠️ Massive Snapshot status {r.status_code}: {r.text[:150]}", flush=True)
+            print(f"⚠️ TradingView Scanner status {r.status_code}", flush=True)
     except Exception as e:
-        print(f"⚠️ Massive Snapshot Error: {e}", flush=True)
+        print(f"⚠️ TradingView Scanner Error: {e}", flush=True)
+
+    if stocks:
+        _signal_cache[signal] = (now, stocks, "TradingView")
+        save_signal_cache(signal, stocks)
+        return stocks, "TradingView"
 
     if cached:
         return cached[1], cached[2]
     file_stocks = load_signal_cache(signal)
     if file_stocks:
-        return file_stocks[:limit], "Massive API (Cache)"
-    return [], "Massive API"
+        return file_stocks[:limit], "TradingView (Cache)"
+    return [], "TradingView"
 
 
 # --- الدالة الموحدة التي يعتمد عليها bot.py و api_server.py ---
 def fetch_finviz(signal, limit=12):
-    """يعتمد على Polygon/Massive API الرسمي أولاً لتجاوز حظر Finviz 403 على Render و GitHub Actions"""
-    return fetch_polygon_gainers(signal, limit=limit)
+    return fetch_tradingview_scanner(signal, limit=limit)
 
 
 def get_stock_info_fallback(ticker):
@@ -1067,7 +1058,6 @@ def tg_post(method, payload):
         resp = requests.post(f"{TG_API}/{method}", json=payload, timeout=15).json()
         if not resp.get("ok"):
             desc = str(resp.get("description", ""))
-            # تجاهل الأخطاء غير المؤثرة في السجل
             if "message is not modified" not in desc and "query is too old" not in desc:
                 print(f"⚠️ TG API Error ({method}): {resp}", flush=True)
         return resp
