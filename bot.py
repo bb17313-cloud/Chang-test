@@ -497,7 +497,6 @@ def fetch_finviz(signal, limit=12):
     except Exception as e:
         print(f"⚠️ Finviz session error ({signal}): {e}", flush=True)
 
-    # محاولة ثانية عبر cloudscraper إذا توفر ولم تنجح الجلسة الأولى
     if not html_text and _scraper is not None:
         try:
             res2 = _scraper.get(url, headers=FINVIZ_HEADERS, timeout=15)
@@ -549,12 +548,10 @@ def fetch_finviz(signal, limit=12):
             if len(stocks) >= limit:
                 break
 
-    # البديل الأول: TradingView (يدعم Pre / Regular / Post)
     if not stocks:
         stocks = fetch_tradingview_fallback(signal, limit=limit)
         source_name = "TradingView (بديل)"
 
-    # البديل الأخير: Yahoo Finance
     if not stocks:
         stocks = fetch_yahoo_fallback(signal, limit=limit)
         source_name = "Yahoo (بديل مؤقت)"
@@ -706,7 +703,7 @@ def fetch_sec(ticker):
     return out
 
 
-# --- حساب RSI بطريقة Wilder المطابقة لـ TradingView ---
+# --- حساب RSI و ATR(14) و VWAP المطابقة لسكربت Plan Pro v30 ---
 def compute_rsi(series, period=14):
     delta = series.diff()
     gain = delta.clip(lower=0).ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
@@ -715,7 +712,25 @@ def compute_rsi(series, period=14):
     return (100 - (100 / (1 + rs))).fillna(50.0)
 
 
-# --- توليد الشارت باللون الأسود الفحمي مطابق للصورة المرجعية ---
+def compute_atr(df, period=14):
+    high = df["High"]
+    low = df["Low"]
+    prev_close = df["Close"].shift(1)
+    tr = np.maximum(
+        high - low,
+        np.maximum((high - prev_close).abs(), (low - prev_close).abs())
+    )
+    return tr.ewm(alpha=1 / period, min_periods=period, adjust=False).mean().fillna(high - low)
+
+
+def compute_vwap(df):
+    tp = (df["High"] + df["Low"] + df["Close"]) / 3.0
+    vol = df["Volume"].fillna(0)
+    cum_vol = vol.cumsum().replace(0, np.nan)
+    return (tp * vol).cumsum() / cum_vol
+
+
+# --- توليد الشارت المطور (Plan Pro v30 + ارتفاع متوازن للجوال بدون فراغ أسود) ---
 def generate_analysis_chart(ticker, tf_key="1d"):
     cfg = TF_CONFIG.get(tf_key, TF_CONFIG["1d"])
     df = yf.Ticker(ticker).history(period=cfg["period"], interval=cfg["interval"])
@@ -740,7 +755,17 @@ def generate_analysis_chart(ticker, tf_key="1d"):
         df.iloc[-1, df.columns.get_loc("High")] = max(float(df["High"].iloc[-1]), live_p)
         df.iloc[-1, df.columns.get_loc("Low")] = min(float(df["Low"].iloc[-1]), live_p)
 
+    # حساب مؤشرات Plan Pro v30
     df["RSI"] = compute_rsi(df["Close"], 14)
+    df["ATR"] = compute_atr(df, 14)
+    df["EMA8"] = df["Close"].ewm(span=8, adjust=False).mean()
+    df["EMA21"] = df["Close"].ewm(span=21, adjust=False).mean()
+    df["EMA50"] = df["Close"].ewm(span=50, adjust=False).mean()
+    df["EMA100"] = df["Close"].ewm(span=100, adjust=False).mean()
+    df["EMA200"] = df["Close"].ewm(span=200, adjust=False).mean()
+    df["VWAP"] = compute_vwap(df)
+    df["VolSMA20"] = df["Volume"].shift(1).rolling(20).mean()
+
     df = df.tail(cfg["bars"]).copy()
     if len(df) < 15:
         return None, None
@@ -751,8 +776,17 @@ def generate_analysis_chart(ticker, tf_key="1d"):
     closes = df["Close"].values
     volumes = df["Volume"].values
     rsi_vals = df["RSI"].values
+    atr_vals = df["ATR"].values
+    ema8 = df["EMA8"].values
+    ema21 = df["EMA21"].values
+    ema50 = df["EMA50"].values
+    ema100 = df["EMA100"].values
+    ema200 = df["EMA200"].values
+    vwap_vals = df["VWAP"].values
+    vol_sma20 = df["VolSMA20"].values
+
     n = len(df)
-    xs = list(range(n))
+    xs = np.arange(n)
 
     last_close = float(closes[-1])
     last_open = float(opens[-1])
@@ -762,13 +796,19 @@ def generate_analysis_chart(ticker, tf_key="1d"):
     chg_val = last_close - prev_close
     chg_pct = (chg_val / prev_close * 100.0) if prev_close else 0.0
     last_rsi = float(rsi_vals[-1])
+    last_atr = float(atr_vals[-1]) if not np.isnan(atr_vals[-1]) else max((highs - lows).mean(), last_close * 0.02)
+    last_vwap = float(vwap_vals[-1]) if not np.isnan(vwap_vals[-1]) else last_close
+    last_e50 = float(ema50[-1])
+    last_e100 = float(ema100[-1])
+    last_e200 = float(ema200[-1])
 
     price_max = float(highs.max())
     price_min = float(lows.min())
     price_range = max(price_max - price_min, 1e-6)
 
+    # الدعوم والمقاومات المحورية (Swing High / Low)
     raw_supply, raw_demand = [], []
-    win = 3
+    win = 4
     for i in range(win, n - win):
         if highs[i] == max(highs[i - win:i + win + 1]):
             raw_supply.append(float(highs[i]))
@@ -783,41 +823,43 @@ def generate_analysis_chart(ticker, tf_key="1d"):
                 merged.append(lv)
         return merged
 
-    min_gap = price_range * 0.075
-    resistances = merge_levels([lv for lv in raw_supply if lv > last_close * 1.005], min_gap, desc=False)[:2]
-    supports = merge_levels([lv for lv in raw_demand if lv < last_close * 0.995], min_gap, desc=True)[:3]
+    min_gap = max(last_atr * 1.1, price_range * 0.07)
+    resistances = merge_levels([lv for lv in raw_supply if lv > last_close * 1.004], min_gap, desc=False)[:2]
+    supports = merge_levels([lv for lv in raw_demand if lv < last_close * 0.996], min_gap, desc=True)[:2]
 
-    if not resistances:
-        step = max(price_range * 0.12, last_close * 0.02)
-        resistances = [round(last_close + step, 2), round(last_close + step * 2, 2)]
-    elif len(resistances) == 1:
-        step = max(price_range * 0.12, last_close * 0.02)
-        resistances.append(round(resistances[0] + step, 2))
-    if not supports:
-        supports = [round(price_min, 2)]
+    # --- حسابات Plan Pro v30 (الوقف الأساسي + الوقف المتحرك + الأهداف) ---
+    swing_low = supports[0] if supports else None
+    has_struct = swing_low is not None and swing_low < last_close * 0.985
+    final_stop = round(swing_low * 0.995, 2) if has_struct else round(last_close - last_atr * 1.5, 2)
+    live_stop = round(float(lows[-6:].min()) - last_atr * 0.25, 2)
 
-    # خط الاتجاه الهابط الأبيض
-    trendline = None
-    breakout_pt = None
-    idx1 = int(np.argmax(highs))
-    p1_val = float(highs[idx1])
-    search_end = int(n * 0.88)
-    if idx1 + 4 < search_end:
-        slopes = [(float(highs[j]) - p1_val) / (j - idx1) for j in range(idx1 + 3, search_end)]
-        neg_indices = [k for k, s in enumerate(slopes) if s < 0]
-        if neg_indices:
-            best_k = max(neg_indices, key=lambda k: slopes[k])
-            slope = slopes[best_k]
-            end_idx = n - 1
-            end_val = p1_val + slope * (end_idx - idx1)
-            trendline = (idx1, p1_val, end_idx, end_val)
-            for j in range(idx1 + 3, n):
-                line_y = p1_val + slope * (j - idx1)
-                if closes[j] > line_y and closes[j - 1] <= (p1_val + slope * (j - 1 - idx1)):
-                    breakout_pt = (j, float(line_y))
-                    break
+    step_mult = 1.4 if tf_key == "1wk" else (0.9 if tf_key == "1d" else 1.5)
+    step = last_atr * step_mult
+    tp1 = round(last_close + step, 2)
+    tp2 = round(last_close + step * 2, 2)
+    targets = resistances if resistances else [tp1, tp2]
 
-    # ألوان التصميم الأسود الفحمي المطابق للصورة
+    # --- شموع السيولة السوداء (Volume > 2x SMA20) ---
+    black_candles = set()
+    for i in range(n):
+        if not np.isnan(vol_sma20[i]) and vol_sma20[i] > 0 and volumes[i] > vol_sma20[i] * 2.0:
+            black_candles.add(i)
+
+    # --- كونفلونس الدخول المبسط (Confluence Score) ---
+    score = 0
+    if last_close >= last_vwap:
+        score += 2
+    if last_close >= last_e50:
+        score += 2
+    if last_close >= last_e100:
+        score += 1
+    if last_close >= last_e200:
+        score += 1
+    if last_close > final_stop:
+        score += 1
+    if (n - 1) in black_candles or (n - 2) in black_candles:
+        score += 2
+
     bg_color = "#0b0f19"
     grid_color = "#1c2230"
     text_color = "#d1d5db"
@@ -825,118 +867,135 @@ def generate_analysis_chart(ticker, tf_key="1d"):
     down_color = "#ef4444"
 
     fig, (ax, ax_vol, ax_rsi) = plt.subplots(
-        3, 1, figsize=(12.0, 6.8), dpi=150, sharex=True,
-        gridspec_kw={"height_ratios": [4.3, 0.8, 1.2], "hspace": 0.05}
+        3, 1, figsize=(10.8, 6.2), dpi=150, sharex=True,
+        gridspec_kw={"height_ratios": [4.6, 0.75, 1.1], "hspace": 0.05}
     )
     fig.patch.set_facecolor(bg_color)
     for a in (ax, ax_vol, ax_rsi):
         a.set_facecolor(bg_color)
-        a.grid(color=grid_color, linestyle="-", linewidth=0.5, alpha=0.65, zorder=0)
+        a.grid(color=grid_color, linestyle="-", linewidth=0.5, alpha=0.6, zorder=0)
         a.tick_params(axis="y", colors=text_color, labelsize=8)
         a.yaxis.tick_right()
         for spine in a.spines.values():
             spine.set_color("#1f2937")
             spine.set_linewidth(0.8)
 
-    # رسم خطوط المقاومة الحمراء (مع كتابة RXX.XX فوق الخط)
-    for lv in resistances:
-        ax.axhline(lv, color=down_color, linestyle="-", linewidth=1.25, alpha=0.92, zorder=1)
-        ax.text(n - 1.5, lv + price_range * 0.015, f"R{lv:.2f}", color=down_color, fontsize=8.5, fontweight="bold", ha="right", va="bottom", zorder=6)
+    # --- سحابة EMA Clouds (8 / 21) ---
+    ax.fill_between(xs, ema8, ema21, where=(ema8 >= ema21), color=up_color, alpha=0.12, interpolate=True, zorder=1)
+    ax.fill_between(xs, ema8, ema21, where=(ema8 < ema21), color=down_color, alpha=0.12, interpolate=True, zorder=1)
 
-    # رسم خطوط الدعم الخضراء (مع كتابة SXX.XX فوق الخط)
-    for lv in supports:
-        ax.axhline(lv, color=up_color, linestyle="-", linewidth=1.25, alpha=0.92, zorder=1)
-        ax.text(n - 1.5, lv + price_range * 0.015, f"S{lv:.2f}", color=up_color, fontsize=8.5, fontweight="bold", ha="right", va="bottom", zorder=6)
+    # --- المتوسطات EMA 50 / 100 / 200 ---
+    ax.plot(xs, ema50, color="#3b82f6", linewidth=1.15, alpha=0.9, zorder=2)
+    ax.plot(xs, ema100, color="#f59e0b", linewidth=1.15, alpha=0.9, zorder=2)
+    ax.plot(xs, ema200, color="#a855f7", linewidth=1.25, alpha=0.9, zorder=2)
 
-    # الشموع اليابانية
+    # --- VWAP اللحظي ---
+    vwap_col = up_color if last_close >= last_vwap else down_color
+    ax.plot(xs, vwap_vals, color=vwap_col, linestyle="--", linewidth=1.35, alpha=0.95, zorder=2)
+    ax.text(n + 0.3, last_vwap, f"VWAP {last_vwap:.2f}", color=vwap_col, fontsize=7.2, fontweight="bold", va="center", zorder=7)
+
+    # --- كتابة أسعار المتوسطات على اليمين ---
+    ax.text(n + 0.3, last_e50, f"50: {last_e50:.2f}", color="#60a5fa", fontsize=7.0, va="center", zorder=7)
+    ax.text(n + 0.3, last_e100, f"100: {last_e100:.2f}", color="#fbbf24", fontsize=7.0, va="center", zorder=7)
+    ax.text(n + 0.3, last_e200, f"200: {last_e200:.2f}", color="#c084fc", fontsize=7.0, va="center", zorder=7)
+
+    # --- رسم الشموع اليابانية + شموع السيولة السوداء ---
     for i in xs:
-        c_col = up_color if closes[i] >= opens[i] else down_color
-        ax.plot([i, i], [lows[i], highs[i]], color=c_col, linewidth=1.0, zorder=2)
-        b_low = min(opens[i], closes[i])
-        b_h = max(abs(closes[i] - opens[i]), price_range * 0.004)
-        ax.add_patch(Rectangle((i - 0.3, b_low), 0.6, b_h, facecolor=c_col, edgecolor=c_col, zorder=3))
+        if i in black_candles:
+            ax.plot([i, i], [lows[i], highs[i]], color="#f8fafc", linewidth=1.0, zorder=3)
+            b_low = min(opens[i], closes[i])
+            b_h = max(abs(closes[i] - opens[i]), price_range * 0.005)
+            ax.add_patch(Rectangle((i - 0.32, b_low), 0.64, b_h, facecolor="#020617", edgecolor="#f8fafc", linewidth=0.9, zorder=4))
+        else:
+            c_col = up_color if closes[i] >= opens[i] else down_color
+            ax.plot([i, i], [lows[i], highs[i]], color=c_col, linewidth=1.0, zorder=2)
+            b_low = min(opens[i], closes[i])
+            b_h = max(abs(closes[i] - opens[i]), price_range * 0.004)
+            ax.add_patch(Rectangle((i - 0.3, b_low), 0.6, b_h, facecolor=c_col, edgecolor=c_col, zorder=3))
 
-    # خط الاتجاه الهابط الأبيض
-    if trendline:
-        x1, y1, x2, y2 = trendline
-        ax.plot([x1, x2], [y1, y2], color="#ffffff", linestyle="-", linewidth=1.8, zorder=4)
-        if breakout_pt:
-            bx, by = breakout_pt
-            ax.annotate(
-                "Breakout", xy=(bx, by), xytext=(bx + 3.0, by),
-                color="#e5e7eb", fontsize=7.5, fontweight="bold", va="center",
-                arrowprops=dict(arrowstyle="->", color="#e5e7eb", lw=1.0), zorder=5
-            )
+    # --- خطوط الدعوم والمقاومات (S/R) ---
+    for lv in resistances:
+        ax.axhline(lv, color=down_color, linestyle="-", linewidth=1.1, alpha=0.8, zorder=1)
+        ax.text(n - 1.5, lv, f"R {lv:.2f}", color=down_color, fontsize=7.5, fontweight="bold", ha="right", va="bottom", zorder=6)
 
+    for lv in supports:
+        ax.axhline(lv, color=up_color, linestyle="-", linewidth=1.1, alpha=0.8, zorder=1)
+        ax.text(n - 1.5, lv, f"S {lv:.2f}", color=up_color, fontsize=7.5, fontweight="bold", ha="right", va="bottom", zorder=6)
+
+    # --- خطوط الوقف الأساسي والوقف المتحرك (Plan Pro v30) ---
+    ax.plot([max(0, n - 18), n - 1], [final_stop, final_stop], color="#dc2626", linestyle="-", linewidth=1.8, zorder=5)
+    ax.text(max(0, n - 18), final_stop, f"وقف أساسي {final_stop:.2f}", color="#fca5a5", fontsize=7.2, fontweight="bold", va="top", zorder=7)
+
+    ax.plot([max(0, n - 12), n - 1], [live_stop, live_stop], color="#ff6d00", linestyle=":", linewidth=1.9, zorder=5)
+    ax.text(max(0, n - 12), live_stop, f"وقف متحرك {live_stop:.2f}", color="#fdba74", fontsize=7.2, fontweight="bold", va="bottom", zorder=7)
+
+    # --- العنوان أعلى اليسار ---
     live_tag = f" [{live_tag_str}]" if live_tag_str else ""
     ax.text(
         0.01, 0.96,
-        f"{ticker} · ({cfg['label']}){live_tag}   O{last_open:.2f}  H{last_high:.2f}  L{last_low:.2f}  C{last_close:.2f}  {chg_val:+.2f} ({chg_pct:+.2f}%)",
-        transform=ax.transAxes, color="#ffffff", fontsize=9.2, fontweight="bold", va="top", ha="left"
+        f"{ticker} · ({cfg['label']}){live_tag}  O{last_open:.2f} H{last_high:.2f} L{last_low:.2f} C{last_close:.2f} ({chg_pct:+.2f}%)",
+        transform=ax.transAxes, color="#ffffff", fontsize=8.8, fontweight="bold", va="top", ha="left"
     )
 
-    # صندوق التحليل أعلى اليمين
-    r1, r2 = resistances[0], resistances[-1]
-    s1 = supports[0]
-    s2 = supports[1] if len(supports) > 1 else supports[0]
-    trend_en = "Bullish rebound after Breakout" if breakout_pt else ("Bullish above support" if last_close >= s1 else "Bearish below resistance")
-    outlook_en = f"Positive if holding above {s1:.2f}" if last_close >= s1 else f"Cautious below {r1:.2f}"
-
+    # --- صندوق خطة Plan Pro v30 أعلى اليمين ---
+    conf_txt = f"ENTRY ✅ ({score}/9)" if score >= 5 else f"WAIT ({score}/9)"
+    vwap_txt = "Above" if last_close >= last_vwap else "Below"
     box_lines = [
-        f"{ticker} Analysis ({cfg['label']})",
-        f"Trend: {trend_en}",
-        f"Above {last_close:.2f} -> {r1:.2f} then {r2:.2f}",
-        f"Below {s1:.2f} -> test {s2:.2f}",
-        f"Red (R): {r1:.2f} - {r2:.2f}",
-        f"Green (S): {s1:.2f} - {s2:.2f}",
-        f"Outlook: {outlook_en}",
+        f"Plan Pro v30 | {conf_txt}",
+        f"VWAP: {last_vwap:.2f} ({vwap_txt})",
+        f"Live Stop: {live_stop:.2f}",
+        f"Final Stop: {final_stop:.2f}",
+        f"TP1: {tp1:.2f} | TP2: {tp2:.2f}",
+        f"EMA 50/100/200: {last_e50:.1f} / {last_e100:.1f} / {last_e200:.1f}",
     ]
     ax.text(
-        0.97, 0.95, "\n".join(box_lines),
-        transform=ax.transAxes, color="#f3f4f6", fontsize=8.3, va="top", ha="right",
-        linespacing=1.55,
-        bbox=dict(boxstyle="round,pad=0.6", facecolor="#111827", edgecolor="#374151", alpha=0.92, linewidth=1.0),
+        0.98, 0.95, "\n".join(box_lines),
+        transform=ax.transAxes, color="#f3f4f6", fontsize=7.5, va="top", ha="right",
+        linespacing=1.45,
+        bbox=dict(boxstyle="round,pad=0.5", facecolor="#111827", edgecolor="#374151", alpha=0.92, linewidth=0.9),
         zorder=8
     )
 
-    ax.set_xlim(-1, n + 4)
-    ax.set_ylim(min(price_min, min(supports)) - price_range * 0.08, max(price_max, max(resistances)) + price_range * 0.22)
+    # --- تضييق محور السعر (Zoom-in لإلغاء الفراغ الأسود) ---
+    visible_vals = [price_min, price_max, final_stop, live_stop]
+    y_min = min(visible_vals) - price_range * 0.06
+    y_max = max(visible_vals) + price_range * 0.12
+    ax.set_xlim(-1, n + 7.5)
+    ax.set_ylim(y_min, y_max)
 
-    vol_colors = [up_color if closes[i] >= opens[i] else down_color for i in xs]
-    ax_vol.bar(xs, volumes, color=vol_colors, width=0.6, alpha=0.55, zorder=2)
+    vol_colors = ["#f8fafc" if i in black_candles else (up_color if closes[i] >= opens[i] else down_color) for i in xs]
+    ax_vol.bar(xs, volumes, color=vol_colors, width=0.6, alpha=0.6, zorder=2)
     ax_vol.set_yticks([])
 
-    ax_rsi.plot(xs, rsi_vals, color="#3b82f6", linewidth=1.3, zorder=3)
+    ax_rsi.plot(xs, rsi_vals, color="#3b82f6", linewidth=1.25, zorder=3)
     ax_rsi.axhline(70, color=down_color, linestyle=":", linewidth=0.7, alpha=0.7)
     ax_rsi.axhline(30, color=up_color, linestyle=":", linewidth=0.7, alpha=0.7)
     ax_rsi.set_ylim(0, 100)
     ax_rsi.set_yticks([30, 50, 70])
-    ax_rsi.text(0.01, 0.88, f"RSI (14)  {last_rsi:.2f}", transform=ax_rsi.transAxes, color="#60a5fa", fontsize=8, fontweight="bold", va="top", ha="left")
+    ax_rsi.text(0.01, 0.86, f"RSI (14)  {last_rsi:.1f}", transform=ax_rsi.transAxes, color="#60a5fa", fontsize=7.8, fontweight="bold", va="top", ha="left")
 
-    step = max(1, n // 7)
-    tick_idx = xs[::step]
+    step_x = max(1, n // 7)
+    tick_idx = xs[::step_x]
     fmt = "%m/%d %H:%M" if tf_key in ("15m", "2h") or "1H" in cfg["label"] or "4H" in cfg["label"] else "%d %b"
     ax_rsi.set_xticks(tick_idx)
-    ax_rsi.set_xticklabels([df.index[i].strftime(fmt) for i in tick_idx], color=text_color, fontsize=8)
+    ax_rsi.set_xticklabels([df.index[i].strftime(fmt) for i in tick_idx], color=text_color, fontsize=7.5)
 
-    plt.subplots_adjust(left=0.03, right=0.91, top=0.95, bottom=0.06, hspace=0.05)
+    plt.subplots_adjust(left=0.025, right=0.89, top=0.95, bottom=0.06, hspace=0.05)
 
     buf = io.BytesIO()
     fig.savefig(buf, format="png", facecolor=bg_color)
     plt.close(fig)
     buf.seek(0)
 
-    ema20 = float(df["Close"].ewm(span=20, adjust=False).mean().iloc[-1])
-    status_ar = "إيجابي 🟢" if last_close >= ema20 else "سلبي 🔴"
-    sl1 = round(s1 - price_range * 0.025, 2)
-    risk = max(last_close - sl1, 0.01)
-    rr_ratio = max(r2 - last_close, 0.0) / risk
+    status_ar = "إيجابي 🟢" if last_close >= last_e50 else "سلبي 🔴"
+    risk = max(last_close - final_stop, 0.01)
+    rr_ratio = max(tp2 - last_close, 0.0) / risk
     risk_pct = (risk / last_close) * 100.0
 
     return buf, {
-        "close": last_close, "status_ar": status_ar, "targets": resistances,
-        "s1": s1, "s2": sl1, "rr_ratio": rr_ratio, "risk_pct": risk_pct,
-        "tf_ar": cfg["ar"], "rsi": last_rsi, "breakout": breakout_pt is not None,
+        "close": last_close, "status_ar": status_ar, "targets": targets,
+        "s1": live_stop, "s2": final_stop, "rr_ratio": rr_ratio, "risk_pct": risk_pct,
+        "tf_ar": cfg["ar"], "rsi": last_rsi, "breakout": score >= 5,
         "live_tag": live_tag_str or "",
     }
 
@@ -1164,16 +1223,16 @@ def send_chart_reply(chat_id, ticker, tf_key):
     else:
         rr_badge = f"🔴 غير مجزية (1:{rr:.1f} — يُفضّل الانتظار)"
 
-    bo_txt = "نعم (تم كسر الترند الهابط) 🚀" if meta.get("breakout") else "لا (داخل النطاق / ترند قائم)"
+    bo_txt = "نعم (كونفلونس مكتمل ✅)" if meta.get("breakout") else "لا (انتظار تأكيد)"
     tag_note = f" [{meta['live_tag']}]" if meta.get("live_tag") else ""
 
     caption = (
-        f"📈 <b>{html.escape(ticker)}</b> · الشارت ({meta['tf_ar']}) — نمط TradingView\n"
+        f"📈 <b>{html.escape(ticker)}</b> · الشارت ({meta['tf_ar']}) — Plan Pro v30\n"
         f"الحالة: {meta['status_ar']} | السعر: <code>${meta['close']:.2f}</code>{tag_note}\n"
-        f"📐 كسر الترند: <b>{bo_txt}</b> | RSI(14): <code>{meta['rsi']:.1f}</code>\n\n"
+        f"📐 إشارة الدخول: <b>{bo_txt}</b> | RSI(14): <code>{meta['rsi']:.1f}</code>\n\n"
         f"{targets_block}\n"
-        f"🟢 أقرب دعم (S1): <code>${meta['s1']:.2f}</code>\n"
-        f"🟠 وقف الخسارة (SL1): <code>${meta['s2']:.2f}</code> (<code>-{meta['risk_pct']:.1f}%</code>)\n"
+        f"🟠 الوقف المتحرك: <code>${meta['s1']:.2f}</code>\n"
+        f"🔴 الوقف الأساسي: <code>${meta['s2']:.2f}</code> (<code>-{meta['risk_pct']:.1f}%</code>)\n"
         f"⚖️ العائد/المخاطرة: {rr_badge}\n"
         f"⚠️ <i>تحليل فني آلي فقط، ليست توصية شراء أو بيع.</i>"
     )
@@ -1193,7 +1252,7 @@ def send_chart_reply(chat_id, ticker, tf_key):
 
 
 def run_bot():
-    print("🤖 جاري تشغيل بوت رادار الأسهم التفاعلي + شارتات AI السوداء...", flush=True)
+    print("🤖 جاري تشغيل بوت رادار الأسهم التفاعلي + Plan Pro v30...", flush=True)
     tg_post("deleteWebhook", {"drop_pending_updates": False})
 
     if CHAT_ID:
@@ -1201,7 +1260,7 @@ def run_bot():
         tg_post("sendMessage", {
             "chat_id": CHAT_ID,
             "text": (
-                "🟢 <b>تم تشغيل بوت الرادار التفاعلي + شارتات AI السوداء بنجاح!</b>\n"
+                "🟢 <b>تم تشغيل بوت الرادار التفاعلي + Plan Pro v30 بنجاح!</b>\n"
                 f"📡 السعر اللحظي: <code>Yahoo Pre/After + Finnhub ({fh_status})</code>\n"
                 "يمكنك اختيار إشارة أو كتابة رمز أي سهم مباشرة."
             ),
@@ -1231,7 +1290,7 @@ def run_bot():
                     if txt in {"/start", "/radar", "رادار", "ابدأ"}:
                         tg_post("sendMessage", {
                             "chat_id": chat_id,
-                            "text": "🚀 <b>رادار الأسهم الذهبي التفاعلي + AI</b>\n\nاختر إشارة من الأسفل، أو اكتب رمز أي سهم مباشرة (مثل: <code>NVDA</code>):",
+                            "text": "🚀 <b>رادار الأسهم الذهبي التفاعلي + Plan Pro v30</b>\n\nاختر إشارة من الأسفل، أو اكتب رمز أي سهم مباشرة (مثل: <code>NVDA</code>):",
                             "parse_mode": "HTML",
                             "reply_markup": main_menu_keyboard(),
                         })
@@ -1254,7 +1313,7 @@ def run_bot():
                         tg_post("editMessageText", {
                             "chat_id": chat_id,
                             "message_id": msg_id,
-                            "text": "🚀 <b>رادار الأسهم الذهبي التفاعلي + AI</b>\n\nاختر الإشارة المطلوبة أو اكتب رمز سهم للبحث:",
+                            "text": "🚀 <b>رادار الأسهم الذهبي التفاعلي + Plan Pro v30</b>\n\nاختر الإشارة المطلوبة أو اكتب رمز سهم للبحث:",
                             "parse_mode": "HTML",
                             "reply_markup": main_menu_keyboard(),
                         })
