@@ -730,4 +730,462 @@ def generate_analysis_chart(ticker, tf_key="1d"):
     up_color = "#22c55e"
     down_color = "#ef4444"
 
-    fig, (ax,
+    fig, (ax, ax_vol, ax_rsi) = plt.subplots(
+        3, 1, figsize=(12.0, 6.8), dpi=150, sharex=True,
+        gridspec_kw={"height_ratios": [4.3, 0.8, 1.2], "hspace": 0.05}
+    )
+    fig.patch.set_facecolor(bg_color)
+    for a in (ax, ax_vol, ax_rsi):
+        a.set_facecolor(bg_color)
+        a.grid(color=grid_color, linestyle="-", linewidth=0.5, alpha=0.65, zorder=0)
+        a.tick_params(axis="y", colors=text_color, labelsize=8)
+        a.yaxis.tick_right()
+        for spine in a.spines.values():
+            spine.set_color("#1f2937")
+            spine.set_linewidth(0.8)
+
+    # رسم خطوط المقاومة الحمراء (مع كتابة RXX.XX فوق الخط)
+    for lv in resistances:
+        ax.axhline(lv, color=down_color, linestyle="-", linewidth=1.25, alpha=0.92, zorder=1)
+        ax.text(n - 1.5, lv + price_range * 0.015, f"R{lv:.2f}", color=down_color, fontsize=8.5, fontweight="bold", ha="right", va="bottom", zorder=6)
+
+    # رسم خطوط الدعم الخضراء (مع كتابة SXX.XX فوق الخط)
+    for lv in supports:
+        ax.axhline(lv, color=up_color, linestyle="-", linewidth=1.25, alpha=0.92, zorder=1)
+        ax.text(n - 1.5, lv + price_range * 0.015, f"S{lv:.2f}", color=up_color, fontsize=8.5, fontweight="bold", ha="right", va="bottom", zorder=6)
+
+    # الشموع اليابانية
+    for i in xs:
+        c_col = up_color if closes[i] >= opens[i] else down_color
+        ax.plot([i, i], [lows[i], highs[i]], color=c_col, linewidth=1.0, zorder=2)
+        b_low = min(opens[i], closes[i])
+        b_h = max(abs(closes[i] - opens[i]), price_range * 0.004)
+        ax.add_patch(Rectangle((i - 0.3, b_low), 0.6, b_h, facecolor=c_col, edgecolor=c_col, zorder=3))
+
+    # خط الاتجاه الهابط الأبيض
+    if trendline:
+        x1, y1, x2, y2 = trendline
+        ax.plot([x1, x2], [y1, y2], color="#ffffff", linestyle="-", linewidth=1.8, zorder=4)
+        if breakout_pt:
+            bx, by = breakout_pt
+            ax.annotate(
+                "Breakout", xy=(bx, by), xytext=(bx + 3.0, by),
+                color="#e5e7eb", fontsize=7.5, fontweight="bold", va="center",
+                arrowprops=dict(arrowstyle="->", color="#e5e7eb", lw=1.0), zorder=5
+            )
+
+    live_tag = f" [{live_tag_str}]" if live_tag_str else ""
+    ax.text(
+        0.01, 0.96,
+        f"{ticker} · ({cfg['label']}){live_tag}   O{last_open:.2f}  H{last_high:.2f}  L{last_low:.2f}  C{last_close:.2f}  {chg_val:+.2f} ({chg_pct:+.2f}%)",
+        transform=ax.transAxes, color="#ffffff", fontsize=9.2, fontweight="bold", va="top", ha="left"
+    )
+
+    # صندوق التحليل أعلى اليمين
+    r1, r2 = resistances[0], resistances[-1]
+    s1 = supports[0]
+    s2 = supports[1] if len(supports) > 1 else supports[0]
+    trend_en = "Bullish rebound after Breakout" if breakout_pt else ("Bullish above support" if last_close >= s1 else "Bearish below resistance")
+    outlook_en = f"Positive if holding above {s1:.2f}" if last_close >= s1 else f"Cautious below {r1:.2f}"
+
+    box_lines = [
+        f"{ticker} Analysis ({cfg['label']})",
+        f"Trend: {trend_en}",
+        f"Above {last_close:.2f} -> {r1:.2f} then {r2:.2f}",
+        f"Below {s1:.2f} -> test {s2:.2f}",
+        f"Red (R): {r1:.2f} - {r2:.2f}",
+        f"Green (S): {s1:.2f} - {s2:.2f}",
+        f"Outlook: {outlook_en}",
+    ]
+    ax.text(
+        0.97, 0.95, "\n".join(box_lines),
+        transform=ax.transAxes, color="#f3f4f6", fontsize=8.3, va="top", ha="right",
+        linespacing=1.55,
+        bbox=dict(boxstyle="round,pad=0.6", facecolor="#111827", edgecolor="#374151", alpha=0.92, linewidth=1.0),
+        zorder=8
+    )
+
+    ax.set_xlim(-1, n + 4)
+    ax.set_ylim(min(price_min, min(supports)) - price_range * 0.08, max(price_max, max(resistances)) + price_range * 0.22)
+
+    vol_colors = [up_color if closes[i] >= opens[i] else down_color for i in xs]
+    ax_vol.bar(xs, volumes, color=vol_colors, width=0.6, alpha=0.55, zorder=2)
+    ax_vol.set_yticks([])
+
+    ax_rsi.plot(xs, rsi_vals, color="#3b82f6", linewidth=1.3, zorder=3)
+    ax_rsi.axhline(70, color=down_color, linestyle=":", linewidth=0.7, alpha=0.7)
+    ax_rsi.axhline(30, color=up_color, linestyle=":", linewidth=0.7, alpha=0.7)
+    ax_rsi.set_ylim(0, 100)
+    ax_rsi.set_yticks([30, 50, 70])
+    ax_rsi.text(0.01, 0.88, f"RSI (14)  {last_rsi:.2f}", transform=ax_rsi.transAxes, color="#60a5fa", fontsize=8, fontweight="bold", va="top", ha="left")
+
+    step = max(1, n // 7)
+    tick_idx = xs[::step]
+    fmt = "%m/%d %H:%M" if tf_key in ("15m", "2h") or "1H" in cfg["label"] or "4H" in cfg["label"] else "%d %b"
+    ax_rsi.set_xticks(tick_idx)
+    ax_rsi.set_xticklabels([df.index[i].strftime(fmt) for i in tick_idx], color=text_color, fontsize=8)
+
+    plt.subplots_adjust(left=0.03, right=0.91, top=0.95, bottom=0.06, hspace=0.05)
+
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", facecolor=bg_color)
+    plt.close(fig)
+    buf.seek(0)
+
+    ema20 = float(df["Close"].ewm(span=20, adjust=False).mean().iloc[-1])
+    status_ar = "إيجابي 🟢" if last_close >= ema20 else "سلبي 🔴"
+    sl1 = round(s1 - price_range * 0.025, 2)
+    risk = max(last_close - sl1, 0.01)
+    rr_ratio = max(r2 - last_close, 0.0) / risk
+    risk_pct = (risk / last_close) * 100.0
+
+    return buf, {
+        "close": last_close, "status_ar": status_ar, "targets": resistances,
+        "s1": s1, "s2": sl1, "rr_ratio": rr_ratio, "risk_pct": risk_pct,
+        "tf_ar": cfg["ar"], "rsi": last_rsi, "breakout": breakout_pt is not None,
+        "live_tag": live_tag_str or "",
+    }
+
+
+# --- إرسال شارتات AI باللون الأسود (ساعة + 4 ساعات + أسبوعي) بدون أي نص خارج الصورة ---
+def send_ai_decision(chat_id, ticker):
+    wait_msg = tg_post("sendMessage", {
+        "chat_id": chat_id,
+        "text": f"⏳ جاري رسم شارتات التحليل لسهم <b>{html.escape(ticker)}</b>...",
+        "parse_mode": "HTML",
+    })
+    wait_id = wait_msg.get("result", {}).get("message_id")
+
+    ai_tfs = [
+        {"label": "1H",     "period": "1mo", "interval": "60m", "resample": None, "bars": 85},
+        {"label": "4H",     "period": "3mo", "interval": "60m", "resample": "4h", "bars": 85},
+        {"label": "Weekly", "period": "2y",  "interval": "1wk", "resample": None, "bars": 85},
+    ]
+
+    sent_any = False
+    for i, cfg in enumerate(ai_tfs):
+        temp_key = f"_ai_{cfg['label']}"
+        TF_CONFIG[temp_key] = {
+            "label": cfg["label"],
+            "ar": cfg["label"],
+            "period": cfg["period"],
+            "interval": cfg["interval"],
+            "resample": cfg["resample"],
+            "bars": cfg["bars"],
+        }
+        buf, _ = generate_analysis_chart(ticker, temp_key)
+        TF_CONFIG.pop(temp_key, None)
+
+        if buf:
+            sent_any = True
+            kb = None
+            if i == len(ai_tfs) - 1:
+                kb = {
+                    "inline_keyboard": [
+                        [
+                            {"text": "15د", "callback_data": f"cht:{ticker}:15m"},
+                            {"text": "ساعتين", "callback_data": f"cht:{ticker}:2h"},
+                            {"text": "يومي", "callback_data": f"cht:{ticker}:1d"},
+                            {"text": "أسبوعي", "callback_data": f"cht:{ticker}:1wk"},
+                        ],
+                        [{"text": "🔙 بطاقة السهم", "callback_data": f"stk:{ticker}:ta_topgainers"}],
+                    ]
+                }
+            tg_send_photo(chat_id, buf, caption="", reply_markup=kb)
+
+    if wait_id:
+        tg_post("deleteMessage", {"chat_id": chat_id, "message_id": wait_id})
+
+    if not sent_any:
+        tg_post("sendMessage", {
+            "chat_id": chat_id,
+            "text": f"⚠️ تعذر رسم شارتات <b>{html.escape(ticker)}</b> حالياً.",
+            "parse_mode": "HTML",
+        })
+
+
+# --- واجهات تلغرام التفاعلية ---
+def tg_post(method, payload):
+    try:
+        resp = requests.post(f"{TG_API}/{method}", json=payload, timeout=15).json()
+        if not resp.get("ok"):
+            desc = str(resp.get("description", ""))
+            if "message is not modified" not in desc:
+                print(f"⚠️ TG API Error ({method}): {resp}", flush=True)
+        return resp
+    except Exception as e:
+        print(f"⚠️ TG Connection Error ({method}): {e}", flush=True)
+        return {}
+
+
+def tg_send_photo(chat_id, photo_buf, caption="", reply_markup=None):
+    try:
+        files = {"photo": ("chart.png", photo_buf, "image/png")}
+        data = {"chat_id": chat_id}
+        if caption:
+            data["caption"] = caption
+            data["parse_mode"] = "HTML"
+        if reply_markup:
+            data["reply_markup"] = json.dumps(reply_markup)
+        return requests.post(f"{TG_API}/sendPhoto", data=data, files=files, timeout=25).json()
+    except Exception as e:
+        print(f"⚠️ TG sendPhoto Error: {e}", flush=True)
+        return {}
+
+
+def main_menu_keyboard():
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "📈 Top Gainers", "callback_data": "sig:ta_topgainers"},
+                {"text": "🚀 New High", "callback_data": "sig:ta_newhigh"},
+            ],
+            [
+                {"text": "🔥 Most Active", "callback_data": "sig:ta_mostactive"},
+                {"text": "📊 Unusual Volume", "callback_data": "sig:ta_unusualvolume"},
+            ],
+            [
+                {"text": "🔍 بحث عن سهم", "callback_data": "search_hint"},
+            ],
+        ]
+    }
+
+
+def show_signal_list(chat_id, message_id, sig_code, edit=True):
+    titles = {
+        "ta_topgainers": "📈 أعلى المرتفعين (Top Gainers)",
+        "ta_newhigh": "🚀 قمم جديدة (New High)",
+        "ta_mostactive": "🔥 الأكثر نشاطاً (Most Active)",
+        "ta_unusualvolume": "📊 حجم غير اعتيادي (Unusual Volume)",
+    }
+    stocks, source_name = fetch_finviz(sig_code, limit=10)
+    sa_time = datetime.now(pytz.timezone("Asia/Riyadh")).strftime("%I:%M %p")
+
+    if not stocks:
+        text = f"{titles.get(sig_code, sig_code)}\n\nتعذر جلب الأسهم حالياً، يمكنك البحث عن أي سهم مباشرة بكتابة رمزه (مثل: <code>NVDA</code>)."
+        kb = {"inline_keyboard": [[{"text": "🔙 القائمة الرئيسية", "callback_data": "menu"}]]}
+    else:
+        text = (
+            f"<b>{titles.get(sig_code, sig_code)}</b>\n"
+            f"📡 المصدر: <code>{source_name}</code> | ⏱️ التحديث: <code>{sa_time}</code>\n\n"
+            f"اضغط على أي سهم لعرض التفاصيل والشارت وتحليل AI:"
+        )
+        buttons, row = [], []
+        for s in stocks:
+            row.append({"text": f"{s['ticker']} ({s['change']})", "callback_data": f"stk:{s['ticker']}:{sig_code}"})
+            if len(row) == 2:
+                buttons.append(row)
+                row = []
+        if row:
+            buttons.append(row)
+        buttons.append([
+            {"text": "🔄 تحديث", "callback_data": f"sig:{sig_code}"},
+            {"text": "🔙 القائمة", "callback_data": "menu"},
+        ])
+        kb = {"inline_keyboard": buttons}
+
+    payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML", "reply_markup": kb}
+    if edit and message_id:
+        payload["message_id"] = message_id
+        tg_post("editMessageText", payload)
+    else:
+        tg_post("sendMessage", payload)
+
+
+def show_stock_card(chat_id, message_id, ticker, back_sig="ta_topgainers", edit=True):
+    ticker = ticker.upper().strip()
+    s = get_stock_info_fallback(ticker)
+    news = fetch_news(ticker)
+    sec_summary, cik = fetch_sec(ticker)
+    tv_url = f"https://www.tradingview.com/chart/?symbol={ticker}"
+    sec_url = f"https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK={cik}&count=40"
+
+    details_lines = [f"🔹 <b>{html.escape(ticker)}</b>"]
+    if s:
+        src_note = f" ({s['source']})" if s.get("source") else ""
+        details_lines.append(f"💵 <code>${s['price']:.2f}</code> · 📈 <code>{html.escape(s['change'])}</code>{src_note}")
+        if s.get("volume") and s["volume"] not in {"-", "None", "0"}:
+            details_lines.append(f"📊 الحجم: <code>{html.escape(s['volume'])}</code>")
+        if s.get("sector") and s["sector"] != "-":
+            details_lines.append(f"🏭 {html.escape(s['sector'])} / {html.escape(s['industry'])}")
+
+    text = (
+        "\n".join(details_lines) + "\n\n"
+        f"📰 <b>آخر خبر:</b>\n{html.escape(news)}\n\n"
+        f"📄 <b>آخر إفصاحات SEC (قابلة للفتح):</b>\n{sec_summary}\n\n"
+        f"📊 <b>اختر فاصل الشارت أو تحليل الذكاء الاصطناعي أدناه:</b>\n"
+        f"⚠️ <i>تحليل فني فقط، ليست توصية شراء أو بيع.</i>"
+    )
+    kb = {
+        "inline_keyboard": [
+            [{"text": "🤖 تحليل AI (شارتات فقط)", "callback_data": f"ai:{ticker}"}],
+            [
+                {"text": "15 دقيقة", "callback_data": f"cht:{ticker}:15m"},
+                {"text": "ساعتين", "callback_data": f"cht:{ticker}:2h"},
+                {"text": "يومي", "callback_data": f"cht:{ticker}:1d"},
+                {"text": "أسبوعي", "callback_data": f"cht:{ticker}:1wk"},
+            ],
+            [
+                {"text": "📈 TradingView", "url": tv_url},
+                {"text": "🏛️ صفحة SEC", "url": sec_url},
+            ],
+            [
+                {"text": "🔙 رجوع", "callback_data": f"sig:{back_sig}"},
+                {"text": "🏠 الرئيسية", "callback_data": "menu"},
+            ],
+        ]
+    }
+    payload = {
+        "chat_id": chat_id,
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+        "reply_markup": kb,
+    }
+    if edit and message_id:
+        payload["message_id"] = message_id
+        tg_post("editMessageText", payload)
+    else:
+        tg_post("sendMessage", payload)
+
+
+def send_chart_reply(chat_id, ticker, tf_key):
+    buf, meta = generate_analysis_chart(ticker, tf_key)
+    if not buf:
+        tg_post("sendMessage", {
+            "chat_id": chat_id,
+            "text": f"⚠️ تعذر جلب بيانات الشارت للسهم <b>{html.escape(ticker)}</b> على هذا الفاصل حالياً.",
+            "parse_mode": "HTML",
+        })
+        return
+
+    target_lines = [f"🔴 مقاومة {i} (R{i}): <code>${tp:.2f}</code>" for i, tp in enumerate(meta["targets"], start=1)]
+    targets_block = "\n".join(target_lines)
+
+    rr = meta.get("rr_ratio", 0.0)
+    if rr >= 2.0:
+        rr_badge = f"🟢 ممتازة (1:{rr:.1f})"
+    elif rr >= 1.2:
+        rr_badge = f"🟡 مقبولة (1:{rr:.1f})"
+    else:
+        rr_badge = f"🔴 غير مجزية (1:{rr:.1f} — يُفضّل الانتظار)"
+
+    bo_txt = "نعم (تم كسر الترند الهابط) 🚀" if meta.get("breakout") else "لا (داخل النطاق / ترند قائم)"
+    tag_note = f" [{meta['live_tag']}]" if meta.get("live_tag") else ""
+
+    caption = (
+        f"📈 <b>{html.escape(ticker)}</b> · الشارت ({meta['tf_ar']}) — نمط TradingView\n"
+        f"الحالة: {meta['status_ar']} | السعر: <code>${meta['close']:.2f}</code>{tag_note}\n"
+        f"📐 كسر الترند: <b>{bo_txt}</b> | RSI(14): <code>{meta['rsi']:.1f}</code>\n\n"
+        f"{targets_block}\n"
+        f"🟢 أقرب دعم (S1): <code>${meta['s1']:.2f}</code>\n"
+        f"🟠 وقف الخسارة (SL1): <code>${meta['s2']:.2f}</code> (<code>-{meta['risk_pct']:.1f}%</code>)\n"
+        f"⚖️ العائد/المخاطرة: {rr_badge}\n"
+        f"⚠️ <i>تحليل فني آلي فقط، ليست توصية شراء أو بيع.</i>"
+    )
+    kb = {
+        "inline_keyboard": [
+            [{"text": "🤖 تحليل AI (شارتات فقط)", "callback_data": f"ai:{ticker}"}],
+            [
+                {"text": "15د", "callback_data": f"cht:{ticker}:15m"},
+                {"text": "ساعتين", "callback_data": f"cht:{ticker}:2h"},
+                {"text": "يومي", "callback_data": f"cht:{ticker}:1d"},
+                {"text": "أسبوعي", "callback_data": f"cht:{ticker}:1wk"},
+            ],
+            [{"text": "📈 TradingView", "url": f"https://www.tradingview.com/chart/?symbol={ticker}"}],
+        ]
+    }
+    tg_send_photo(chat_id, buf, caption, reply_markup=kb)
+
+
+def run_bot():
+    print("🤖 جاري تشغيل بوت رادار الأسهم التفاعلي + شارتات AI السوداء...", flush=True)
+    tg_post("deleteWebhook", {"drop_pending_updates": False})
+
+    if CHAT_ID:
+        fh_status = "مفعّل ⚡" if FINNHUB_API_KEY else "غير مضبوط (يستخدم البديل)"
+        tg_post("sendMessage", {
+            "chat_id": CHAT_ID,
+            "text": (
+                "🟢 <b>تم تشغيل بوت الرادار التفاعلي + شارتات AI السوداء بنجاح!</b>\n"
+                f"📡 السعر اللحظي: <code>Yahoo Pre/After + Finnhub ({fh_status})</code>\n"
+                "يمكنك اختيار إشارة أو كتابة رمز أي سهم مباشرة."
+            ),
+            "parse_mode": "HTML",
+            "reply_markup": main_menu_keyboard(),
+        })
+
+    offset = 0
+    while True:
+        try:
+            res = requests.get(
+                f"{TG_API}/getUpdates",
+                params={"offset": offset, "timeout": 25},
+                timeout=35,
+            ).json()
+
+            for upd in res.get("result", []):
+                offset = upd["update_id"] + 1
+
+                if "message" in upd:
+                    msg = upd["message"]
+                    chat_id = msg["chat"]["id"]
+                    raw_txt = (msg.get("text") or "").strip()
+                    txt = raw_txt.lower()
+                    print(f"📩 رسالة واردة من {chat_id}: {raw_txt}", flush=True)
+
+                    if txt in {"/start", "/radar", "رادار", "ابدأ"}:
+                        tg_post("sendMessage", {
+                            "chat_id": chat_id,
+                            "text": "🚀 <b>رادار الأسهم الذهبي التفاعلي + AI</b>\n\nاختر إشارة من الأسفل، أو اكتب رمز أي سهم مباشرة (مثل: <code>NVDA</code>):",
+                            "parse_mode": "HTML",
+                            "reply_markup": main_menu_keyboard(),
+                        })
+                    elif raw_txt.startswith("/s "):
+                        symbol = raw_txt.split(" ", 1)[1].strip().upper()
+                        if symbol:
+                            show_stock_card(chat_id, None, symbol, edit=False)
+                    elif raw_txt.isalpha() and 1 <= len(raw_txt) <= 5:
+                        show_stock_card(chat_id, None, raw_txt.upper(), edit=False)
+
+                elif "callback_query" in upd:
+                    cq = upd["callback_query"]
+                    tg_post("answerCallbackQuery", {"callback_query_id": cq["id"]})
+                    data = cq.get("data", "")
+                    chat_id = cq["message"]["chat"]["id"]
+                    msg_id = cq["message"]["message_id"]
+                    print(f"🔘 ضغطة زر من {chat_id}: {data}", flush=True)
+
+                    if data == "menu":
+                        tg_post("editMessageText", {
+                            "chat_id": chat_id,
+                            "message_id": msg_id,
+                            "text": "🚀 <b>رادار الأسهم الذهبي التفاعلي + AI</b>\n\nاختر الإشارة المطلوبة أو اكتب رمز سهم للبحث:",
+                            "parse_mode": "HTML",
+                            "reply_markup": main_menu_keyboard(),
+                        })
+                    elif data == "search_hint":
+                        tg_post("sendMessage", {
+                            "chat_id": chat_id,
+                            "text": "🔍 <b>البحث المباشر:</b>\nاكتب رمز أي سهم أمريكي وأرسله هنا مباشرة (مثال: <code>NVDA</code> أو <code>AAPL</code> أو <code>TSLA</code>).",
+                            "parse_mode": "HTML",
+                        })
+                    elif data.startswith("sig:"):
+                        sig_code = data.split(":", 1)[1]
+                        show_signal_list(chat_id, msg_id, sig_code, edit=True)
+                    elif data.startswith("stk:"):
+                        _, ticker, back_sig = data.split(":", 2)
+                        show_stock_card(chat_id, msg_id, ticker, back_sig, edit=True)
+                    elif data.startswith("cht:"):
+                        _, ticker, tf_key = data.split(":", 2)
+                        send_chart_reply(chat_id, ticker, tf_key)
+                    elif data.startswith("ai:"):
+                        _, ticker = data.split(":", 1)
+                        send_ai_decision(chat_id, ticker)
+        except Exception as e:
+            print(f"⚠️ خطأ في حلقة البوت: {e}", flush=True)
+            time.sleep(3)
+
+
+if __name__ == "__main__":
+    run_bot()
