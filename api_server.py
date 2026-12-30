@@ -18,6 +18,12 @@ from bot import (
     get_stock_info_fallback,
 )
 
+# استيراد دوال سهمك (مع حماية في حال لم تكن مستوردة في نسخة قديمة من bot.py)
+try:
+    from bot import fetch_sahmk_quote
+except ImportError:
+    fetch_sahmk_quote = None
+
 app = FastAPI(title="منصة الرادار - API")
 
 app.add_middleware(
@@ -26,6 +32,44 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# =========================================================
+# قاموس المؤشرات وتوحيد الرموز (الأمريكي + السعودي)
+# =========================================================
+INDEX_MAP = {
+    # المؤشرات الأمريكية والعالمية
+    "SPX": "^GSPC",
+    "SP500": "^GSPC",
+    "NDX": "^NDX",
+    "NASDAQ": "^IXIC",
+    "IXIC": "^IXIC",
+    "DJI": "^DJI",
+    "DOW": "^DJI",
+    "RUT": "^RUT",
+    "VIX": "^VIX",
+    "GOLD": "GC=F",
+    "OIL": "CL=F",
+
+    # مؤشرات السوق السعودي (تداول)
+    "TASI": "^TASI.SR",
+    "تاسي": "^TASI.SR",
+    "NOMUC": "^NOMUC.SR",
+    "نمو": "^NOMUC.SR",
+}
+
+
+def normalize_ticker(ticker: str) -> str:
+    """توحيد رمز السهم أو المؤشر للأمريكي والسعودي."""
+    t = str(ticker or "").strip()
+    t_up = t.upper()
+    if t in INDEX_MAP:
+        return INDEX_MAP[t]
+    if t_up in INDEX_MAP:
+        return INDEX_MAP[t_up]
+    if t_up.isdigit() and len(t_up) == 4:
+        return f"{t_up}.SR"
+    return t_up
+
 
 _tp_cache = {}
 TP_CACHE_TTL = 300
@@ -102,50 +146,67 @@ def api_scanner(signal: str = "ta_topgainers", limit: int = 12):
 
 @app.get("/api/stock/{ticker}")
 def api_stock_details(ticker: str):
-    t = ticker.upper().strip()
-    info = get_stock_info_fallback(t) or {"ticker": t, "price": 0, "change": "0%", "volume": "-"}
-    news = fetch_news(t)
-    extra = fetch_short_and_splits(t)
-    sec_summary, cik = fetch_sec(t)
+    t = normalize_ticker(ticker)
+    is_saudi = t.endswith(".SR") and not t.startswith("^")
+
+    info = None
+    if is_saudi and fetch_sahmk_quote is not None:
+        info = fetch_sahmk_quote(t)
+
+    if not info:
+        info = get_stock_info_fallback(t) or {"ticker": t, "price": 0, "change": "0%", "volume": "-"}
+
+    news = fetch_news(t) if not is_saudi else []
+    extra = fetch_short_and_splits(t) if not is_saudi else {"short_plain": "-", "splits_plain": "-"}
+    sec_summary, cik = fetch_sec(t) if not is_saudi else ("غير متاح للسوق السعودي", "")
+
     return {
         "info": info,
         "news": news,
         "short_line": extra["short_plain"],
         "splits_line": extra["splits_plain"],
         "sec_summary": sec_summary,
-        "sec_url": f"https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK={cik}&count=40",
-        "tv_url": f"https://www.tradingview.com/chart/?symbol={t}",
+        "sec_url": f"https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK={cik}&count=40" if cik else "",
+        "tv_url": f"https://www.tradingview.com/chart/?symbol={t.replace('.SR', '')}" if is_saudi else f"https://www.tradingview.com/chart/?symbol={t}",
     }
 
 
 @app.get("/api/candles/{ticker}")
 def api_candles(ticker: str, tf: str = "15m"):
-    t = ticker.upper().strip()
+    t = normalize_ticker(ticker)
+    is_saudi = t.endswith(".SR")
 
     if tf == "1m":
         cfg = {"period": "1d", "interval": "1m", "bars": 120, "resample": None}
     else:
         cfg = TF_CONFIG.get(tf, TF_CONFIG["15m"])
 
-    use_prepost = tf in ("1m", "15m", "2h")
+    # تعطيل prepost للأسهم والمؤشرات السعودية حتى لا تعود بيانات فارغة من yfinance
+    use_prepost = (not is_saudi) and (tf in ("1m", "15m", "2h"))
     df = yf.Ticker(t).history(
         period=cfg["period"],
         interval=cfg["interval"],
         prepost=use_prepost,
     )
     if df is None or df.empty:
-        return {"error": "لا توجد بيانات"}
+        return {"error": f"لا توجد بيانات للرمز {t}"}
 
     if cfg.get("resample"):
         df = df.resample(cfg["resample"]).agg({
             "Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"
         }).dropna()
 
-    live_p, live_tag = fetch_true_prepost_price(t)
-    if live_p is None:
-        fh = fetch_finnhub_quote(t)
-        if fh and fh.get("price"):
-            live_p, live_tag = float(fh["price"]), "LIVE"
+    live_p, live_tag = None, None
+    if is_saudi and not t.startswith("^") and fetch_sahmk_quote is not None:
+        sq = fetch_sahmk_quote(t)
+        if sq and sq.get("price"):
+            live_p, live_tag = float(sq["price"]), "SAHMK"
+    else:
+        live_p, live_tag = fetch_true_prepost_price(t)
+        if live_p is None:
+            fh = fetch_finnhub_quote(t)
+            if fh and fh.get("price"):
+                live_p, live_tag = float(fh["price"]), "LIVE"
 
     if live_p is not None:
         df.iloc[-1, df.columns.get_loc("Close")] = live_p
