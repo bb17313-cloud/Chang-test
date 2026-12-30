@@ -3,7 +3,6 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import numpy as np
-import requests
 import yfinance as yf
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -35,88 +34,6 @@ app.add_middleware(
 # كاش مؤقت لحسابات Triple Power (شهري / أسبوعي / يومي) لتسريع الاستجابة
 _tp_cache = {}
 TP_CACHE_TTL = 300  # 5 دقائق
-
-
-def is_post_market() -> bool:
-    """التحقق إذا كان السوق الأمريكي حالياً في جلسة ما بعد السوق (16:00 - 20:00 بتوقيت نيويورك)"""
-    now_et = datetime.now(ZoneInfo("America/New_York"))
-    if now_et.weekday() >= 5:  # السبت والأحد
-        return False
-    return 16 <= now_et.hour < 20
-
-
-def fetch_tv_postmarket(signal: str = "ta_topgainers", limit: int = 12):
-    """جلب الأسهم المتحركة بعد السوق من TradingView مع استبعاد OTC وأسهم $0.00"""
-    url = "https://scanner.tradingview.com/america/scan"
-
-    filters = [
-        {"left": "type", "operation": "equal", "right": "stock"},
-        {"left": "subtype", "operation": "equal", "right": "common"},
-        {"left": "exchange", "operation": "in_range", "right": ["NASDAQ", "NYSE", "AMEX"]},
-        {"left": "close", "operation": "greater", "right": 0.1},
-        {"left": "postmarket_change", "operation": "nempty"},
-        {"left": "postmarket_volume", "operation": "greater", "right": 10000},
-    ]
-
-    if signal == "ta_mostactive":
-        sort_by = "postmarket_volume"
-    elif signal == "ta_unusualvolume":
-        sort_by = "relative_volume_10d_calc"
-        filters.append({"left": "relative_volume_10d_calc", "operation": "greater", "right": 1.2})
-    elif signal == "ta_newhigh":
-        sort_by = "postmarket_change"
-        filters.append({"left": "postmarket_close", "operation": "egreater", "right": "price_52_week_high"})
-    else:  # ta_topgainers
-        sort_by = "postmarket_change"
-
-    payload = {
-        "filter": filters,
-        "options": {"lang": "en"},
-        "markets": ["america"],
-        "symbols": {"query": {"types": []}, "tickers": []},
-        "columns": [
-            "name",
-            "close",
-            "postmarket_close",
-            "postmarket_change",
-            "postmarket_volume",
-            "relative_volume_10d_calc",
-            "price_52_week_high",
-        ],
-        "sort": {"sortBy": sort_by, "sortOrder": "desc"},
-        "range": [0, limit * 2],
-    }
-
-    try:
-        res = requests.post(url, json=payload, timeout=10)
-        res.raise_for_status()
-        data = res.json().get("data", [])
-
-        stocks = []
-        for row in data:
-            d = row.get("d", [])
-            if len(d) < 4:
-                continue
-            ticker = str(d[0])
-            price = d[2] if d[2] is not None else d[1]
-            chg = d[3]
-            if price is None or chg is None:
-                continue
-            price_f = float(price)
-            chg_f = float(chg)
-            # تجاهل أسهم $0.00 أو النسب الوهمية
-            if price_f < 0.1 or abs(chg_f) > 5000:
-                continue
-            stocks.append({
-                "ticker": ticker,
-                "price": round(price_f, 2),
-                "change": f"+{chg_f:.2f}%" if chg_f >= 0 else f"{chg_f:.2f}%",
-            })
-            if len(stocks) >= limit:
-                break
-        return stocks
-    except Exception:
-        return []
 
 
 def _get_qual_low_from_df(df, current_price: float, body_ratio: float = 0.55):
@@ -182,17 +99,9 @@ def serve_home():
 
 @app.get("/api/scanner")
 def api_scanner(signal: str = "ta_topgainers", limit: int = 12):
-    """جلب نفس قائمة الأسهم الدقيقة الموجودة في بوت التلغرام (Finviz أولاً)"""
+    """جلب الأسهم من Finviz فقط لتتطابق تماماً مع بوت التلغرام"""
     stocks, source = fetch_finviz(signal, limit=limit)
-    if stocks:
-        return {"signal": signal, "source": source, "stocks": stocks}
-
-    if is_post_market():
-        stocks = fetch_tv_postmarket(signal, limit=limit)
-        if stocks:
-            return {"signal": signal, "source": "tradingview_post", "stocks": stocks}
-
-    return {"signal": signal, "source": source, "stocks": []}
+    return {"signal": signal, "source": "Finviz", "stocks": stocks or []}
 
 
 @app.get("/api/stock/{ticker}")
@@ -219,7 +128,6 @@ def api_candles(ticker: str, tf: str = "15m"):
     """جلب الشموع (شاملة الفوليوم) + الدعوم والمقاومات + RSI + Triple Power M/W/D"""
     t = ticker.upper().strip()
 
-    # دعم فاصل الدقيقة مباشرة + باقي الفواصل من TF_CONFIG
     if tf == "1m":
         cfg = {"period": "1d", "interval": "1m", "bars": 120, "resample": None}
     else:
@@ -239,7 +147,6 @@ def api_candles(ticker: str, tf: str = "15m"):
             "Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"
         }).dropna()
 
-    # تحديث السعر اللحظي الحقيقي (Pre/After-Hours)
     live_p, live_tag = fetch_true_prepost_price(t)
     if live_p is None:
         fh = fetch_finnhub_quote(t)
@@ -251,7 +158,6 @@ def api_candles(ticker: str, tf: str = "15m"):
         df.iloc[-1, df.columns.get_loc("High")] = max(float(df["High"].iloc[-1]), live_p)
         df.iloc[-1, df.columns.get_loc("Low")] = min(float(df["Low"].iloc[-1]), live_p)
 
-    # حساب المؤشرات
     df["EMA9"] = df["Close"].ewm(span=9, adjust=False).mean()
     df["EMA20"] = df["Close"].ewm(span=20, adjust=False).mean()
     df["RSI"] = compute_rsi(df["Close"], 14)
@@ -265,7 +171,6 @@ def api_candles(ticker: str, tf: str = "15m"):
     last_close = float(closes[-1])
     price_range = max(float(highs.max()) - float(lows.min()), 1e-6)
 
-    # الدعوم والمقاومات
     raw_supply, raw_demand = [], []
     win = 3
     for i in range(win, n - win):
@@ -301,7 +206,6 @@ def api_candles(ticker: str, tf: str = "15m"):
         ema9_line.append({"time": ts, "value": round(float(row["EMA9"]), 4)})
         ema20_line.append({"time": ts, "value": round(float(row["EMA20"]), 4)})
 
-    # حساب Triple Power (شهري / أسبوعي / يومي)
     triple_power = compute_triple_power_stops(t, last_close)
 
     return {
