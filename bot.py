@@ -2,6 +2,7 @@ import os
 import io
 import json
 import time
+import random
 import html
 from html.parser import HTMLParser
 from datetime import datetime, timedelta
@@ -44,8 +45,11 @@ TG_API = f"https://api.telegram.org/bot{BOT_TOKEN}"
 
 FINVIZ_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
     "Referer": "https://finviz.com/",
+    "Connection": "keep-alive",
+    "Upgrade-Insecure-Requests": "1",
 }
 
 SEC_HEADERS = {
@@ -77,6 +81,25 @@ TF_CONFIG = {
     "1wk": {"label": "Weekly", "ar": "أسبوعي", "period": "2y",  "interval": "1wk", "resample": None, "bars": 85},
 }
 
+
+def create_finviz_session():
+    s = requests.Session()
+    retry = Retry(
+        total=3,
+        backoff_factor=1.5,
+        status_forcelist=[403, 429, 500, 502, 503, 504],
+        allowed_methods=["GET"],
+        raise_on_status=False,
+    )
+    adapter = HTTPAdapter(max_retries=retry)
+    s.mount("https://", adapter)
+    s.mount("http://", adapter)
+    s.headers.update(FINVIZ_HEADERS)
+    return s
+
+
+finviz_session = create_finviz_session()
+
 session = requests.Session()
 retry = Retry(total=2, backoff_factor=0.5, status_forcelist=[429, 500, 502, 503, 504])
 session.mount("https://", HTTPAdapter(max_retries=retry))
@@ -106,6 +129,40 @@ def to_float(value):
         return float(s) * mult
     except ValueError:
         return None
+
+
+def get_current_session_key():
+    """تحديد الجلسة الحالية بتوقيت نيويورك"""
+    now_ny = datetime.now(pytz.timezone("America/New_York"))
+    if now_ny.weekday() >= 5:
+        return "Main Session"
+    t_ny = now_ny.time()
+    pre_start = datetime.strptime("03:55", "%H:%M").time()
+    main_start = datetime.strptime("09:30", "%H:%M").time()
+    main_end = datetime.strptime("16:00", "%H:%M").time()
+    post_end = datetime.strptime("20:05", "%H:%M").time()
+
+    if pre_start <= t_ny < main_start:
+        return "Pre-Market"
+    if main_start <= t_ny < main_end:
+        return "Main Session"
+    if main_end <= t_ny <= post_end:
+        return "Post-Market"
+    return "Main Session"
+
+
+def get_min_volume(session_name):
+    if session_name == "Pre-Market":
+        return 1000
+    if session_name in ("Main Session", "Post-Market"):
+        return 10000
+    return 10000
+
+
+def is_excluded_sector(stock):
+    sector = str(stock.get("sector", "")).lower()
+    industry = str(stock.get("industry", "")).lower()
+    return any(kw in sector or kw in industry for kw in ["bank", "insurance", "restaurant", "beverage"])
 
 
 def translate_ar(text):
@@ -292,30 +349,17 @@ class FinvizNewsParser(HTMLParser):
 def fetch_tradingview_fallback(signal, limit=12):
     """بديل سريع من TradingView يدعم الجلسات الثلاث (Pre / Regular / Post) تلقائياً"""
     url = "https://scanner.tradingview.com/america/scan"
+    session_name = get_current_session_key()
 
-    now_ny = datetime.now(pytz.timezone("America/New_York"))
-    t_ny = now_ny.time()
-    is_weekday = now_ny.weekday() < 5
-
-    # تحديد الجلسة الحالية بتوقيت نيويورك
-    if is_weekday and datetime.strptime("04:00", "%H:%M").time() <= t_ny < datetime.strptime("09:30", "%H:%M").time():
-        session_mode = "pre"
-    elif is_weekday and datetime.strptime("09:30", "%H:%M").time() <= t_ny < datetime.strptime("16:00", "%H:%M").time():
-        session_mode = "reg"
-    elif is_weekday and datetime.strptime("16:00", "%H:%M").time() <= t_ny < datetime.strptime("20:00", "%H:%M").time():
-        session_mode = "post"
-    else:
-        session_mode = "reg"
-
-    if session_mode == "pre":
+    if session_name == "Pre-Market":
         chg_col, price_col, vol_col = "premarket_change", "premarket_close", "premarket_volume"
-        min_vol = 5000
-    elif session_mode == "post":
+        min_vol = 1000
+    elif session_name == "Post-Market":
         chg_col, price_col, vol_col = "postmarket_change", "postmarket_close", "postmarket_volume"
-        min_vol = 5000
+        min_vol = 10000
     else:
         chg_col, price_col, vol_col = "change", "close", "volume"
-        min_vol = 100000
+        min_vol = 10000
 
     filters = [
         {"left": "type", "operation": "equal", "right": "stock"},
@@ -372,10 +416,6 @@ def fetch_tradingview_fallback(signal, limit=12):
                 if not t or price is None or chg is None:
                     continue
 
-                sec_check = (sector_val + " " + industry_val).lower()
-                if any(k in sec_check for k in ["bank", "insurance", "restaurant", "beverage"]):
-                    continue
-
                 item = {
                     "ticker": t,
                     "price": round(float(price), 2),
@@ -384,6 +424,9 @@ def fetch_tradingview_fallback(signal, limit=12):
                     "sector": sector_val,
                     "industry": industry_val,
                 }
+                if is_excluded_sector(item):
+                    continue
+
                 _last_stocks_cache[t] = item
                 stocks.append(item)
                 if len(stocks) >= limit:
@@ -432,6 +475,7 @@ def fetch_yahoo_fallback(signal, limit=12):
 
 
 def fetch_finviz(signal, limit=12):
+    """جلب دقيق من Finviz بجلسة ثابتة وإعادة محاولة + فلترة فوليوم الجلسة + بديل TradingView"""
     now = time.time()
     cached = _signal_cache.get(signal)
     if cached and (now - cached[0]) < 60:
@@ -440,16 +484,27 @@ def fetch_finviz(signal, limit=12):
     url = f"https://finviz.com/screener.ashx?v=111&s={signal}"
     html_text = None
     source_name = "Finviz"
+    session_name = get_current_session_key()
+    min_vol = get_min_volume(session_name)
 
     try:
-        client = _scraper if _scraper else requests
-        res = client.get(url, headers=FINVIZ_HEADERS, timeout=15)
+        time.sleep(random.uniform(1.0, 2.0))
+        res = finviz_session.get(url, timeout=20)
         if res.status_code == 200:
             html_text = res.text
         else:
-            print(f"⚠️ Finviz status {res.status_code} for {signal}", flush=True)
+            print(f"⚠️ Finviz session status {res.status_code} for {signal}", flush=True)
     except Exception as e:
-        print(f"⚠️ Finviz Error ({signal}): {e}", flush=True)
+        print(f"⚠️ Finviz session error ({signal}): {e}", flush=True)
+
+    # محاولة ثانية عبر cloudscraper إذا توفر ولم تنجح الجلسة الأولى
+    if not html_text and _scraper is not None:
+        try:
+            res2 = _scraper.get(url, headers=FINVIZ_HEADERS, timeout=15)
+            if res2.status_code == 200:
+                html_text = res2.text
+        except Exception as e:
+            print(f"⚠️ Finviz cloudscraper error ({signal}): {e}", flush=True)
 
     stocks = []
     if html_text:
@@ -461,16 +516,30 @@ def fetch_finviz(signal, limit=12):
             if not t or t in seen:
                 continue
             seen.add(t)
+
             price = to_float(row.get("price"))
             if not price or price <= 0:
                 continue
-            sector = (str(row.get("sector", "")) + " " + str(row.get("industry", ""))).lower()
-            if any(k in sector for k in ["bank", "insurance", "restaurant", "beverage"]):
+
+            volume_val = to_float(row.get("volume"))
+            if volume_val is None or volume_val < min_vol:
                 continue
+
+            if is_excluded_sector(row):
+                continue
+
+            chg_val = to_float(row.get("change"))
+            if signal in ("ta_mostactive", "ta_unusualvolume") and (chg_val is None or chg_val <= 0):
+                continue
+
+            chg_str = str(row.get("change", "0%"))
+            if chg_val is not None and chg_val > 0 and not chg_str.startswith("+"):
+                chg_str = "+" + chg_str
+
             item = {
                 "ticker": t,
                 "price": price,
-                "change": str(row.get("change", "0%")),
+                "change": chg_str,
                 "volume": str(row.get("volume", "-")),
                 "sector": str(row.get("sector", "-")),
                 "industry": str(row.get("industry", "-")),
@@ -480,7 +549,7 @@ def fetch_finviz(signal, limit=12):
             if len(stocks) >= limit:
                 break
 
-    # البديل الأول: TradingView (قوائم مستقلة ودقيقة تدعم Pre / Regular / Post)
+    # البديل الأول: TradingView (يدعم Pre / Regular / Post)
     if not stocks:
         stocks = fetch_tradingview_fallback(signal, limit=limit)
         source_name = "TradingView (بديل)"
@@ -574,8 +643,8 @@ def fetch_news(ticker):
 
     news = "لا يوجد خبر حديث"
     try:
-        client = _scraper if _scraper else requests
-        res = client.get(f"https://finviz.com/quote.ashx?t={ticker}", headers=FINVIZ_HEADERS, timeout=10)
+        time.sleep(random.uniform(0.4, 0.9))
+        res = finviz_session.get(f"https://finviz.com/quote.ashx?t={ticker}", timeout=12)
         if res.status_code == 200:
             p = FinvizNewsParser()
             p.feed(res.text)
