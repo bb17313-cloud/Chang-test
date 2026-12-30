@@ -1,5 +1,9 @@
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 import numpy as np
+import requests
 import yfinance as yf
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -28,6 +32,79 @@ app.add_middleware(
 )
 
 
+def is_post_market() -> bool:
+    """التحقق إذا كان السوق الأمريكي حالياً في جلسة ما بعد السوق (16:00 - 20:00 بتوقيت نيويورك)"""
+    now_et = datetime.now(ZoneInfo("America/New_York"))
+    if now_et.weekday() >= 5:  # السبت والأحد
+        return False
+    return 16 <= now_et.hour < 20
+
+
+def fetch_tv_postmarket(signal: str = "ta_topgainers", limit: int = 12):
+    """جلب الأسهم المتحركة في جلسة ما بعد السوق من TradingView بنفس صيغة Finviz"""
+    url = "https://scanner.tradingview.com/america/scan"
+
+    filters = [
+        {"left": "type", "operation": "equal", "right": "stock"},
+        {"left": "subtype", "operation": "equal", "right": "common"},
+        {"left": "postmarket_change", "operation": "nempty"},
+        {"left": "postmarket_volume", "operation": "greater", "right": 10000},
+    ]
+
+    if signal == "ta_mostactive":
+        sort_by = "postmarket_volume"
+    elif signal == "ta_unusualvolume":
+        sort_by = "relative_volume_10d_calc"
+        filters.append({"left": "relative_volume_10d_calc", "operation": "greater", "right": 1.2})
+    elif signal == "ta_newhigh":
+        sort_by = "postmarket_change"
+        filters.append({"left": "postmarket_close", "operation": "egreater", "right": "price_52_week_high"})
+    else:  # ta_topgainers
+        sort_by = "postmarket_change"
+
+    payload = {
+        "filter": filters,
+        "options": {"lang": "en"},
+        "markets": ["america"],
+        "symbols": {"query": {"types": []}, "tickers": []},
+        "columns": [
+            "name",
+            "close",
+            "postmarket_close",
+            "postmarket_change",
+            "postmarket_volume",
+            "relative_volume_10d_calc",
+            "price_52_week_high",
+        ],
+        "sort": {"sortBy": sort_by, "sortOrder": "desc"},
+        "range": [0, limit],
+    }
+
+    try:
+        res = requests.post(url, json=payload, timeout=10)
+        res.raise_for_status()
+        data = res.json().get("data", [])
+
+        stocks = []
+        for row in data:
+            d = row.get("d", [])
+            if len(d) < 4:
+                continue
+            ticker = str(d[0])
+            price = d[2] if d[2] is not None else d[1]
+            chg = d[3]
+            if price is None or chg is None:
+                continue
+            stocks.append({
+                "ticker": ticker,
+                "price": round(float(price), 2),
+                "change": f"+{float(chg):.2f}%" if float(chg) >= 0 else f"{float(chg):.2f}%",
+            })
+        return stocks
+    except Exception:
+        return []
+
+
 @app.get("/")
 def serve_home():
     """فتح واجهة المنصة مباشرة عند زيارة الرابط"""
@@ -36,7 +113,12 @@ def serve_home():
 
 @app.get("/api/scanner")
 def api_scanner(signal: str = "ta_topgainers", limit: int = 12):
-    """جلب قائمة الأسهم المتحركة لجدول المسح"""
+    """جلب قائمة الأسهم المتحركة: TradingView بعد الإغلاق، وFinviz في باقي الأوقات"""
+    if is_post_market():
+        stocks = fetch_tv_postmarket(signal, limit=limit)
+        if stocks:
+            return {"signal": signal, "source": "tradingview_post", "stocks": stocks}
+
     stocks, source = fetch_finviz(signal, limit=limit)
     return {"signal": signal, "source": source, "stocks": stocks}
 
