@@ -371,8 +371,10 @@
     const hasStruct = swingLow < lastClose * 0.985;
     const finalStop = hasStruct ? Number((swingLow * 0.995).toFixed(2)) : Number((lastClose - atr * 1.5).toFixed(2));
 
-    const recent6 = candles.slice(-6);
-    const liveStop = Number((Math.min(...recent6.map(c => c.low)) - atr * 0.25).toFixed(2));
+    // الوقف المتحرك السريع: 3 شموع على فاصل الدقيقة (1m) و 6 شموع لباقي الفريمات
+    const trailBars = currentTF === "1m" ? 3 : 6;
+    const recentTrail = candles.slice(-trailBars);
+    const liveStop = Number((Math.min(...recentTrail.map(c => c.low)) - atr * 0.25).toFixed(2));
 
     const stepMult = currentTF === "1wk" ? 1.4 : (currentTF === "1d" ? 0.9 : 1.5);
     const step = atr * stepMult;
