@@ -500,93 +500,88 @@ class FinvizNewsParser(HTMLParser):
             self.buf.append(data)
 
 
-# --- جلب الأسهم المتحركة (Finviz فقط + حفظ وقراءة الكاش المشترك) ---
-def fetch_finviz(signal, limit=12):
+# --- جلب الأسهم المتحركة مباشرة من API رسمي (Polygon / Massive) بدون حظر 403 ---
+def fetch_polygon_gainers(signal="ta_topgainers", limit=12):
+    """جلب الأسهم المتحركة مباشرة من Polygon / Massive Snapshot API"""
+    if not MASSIVE_API_KEY:
+        return [], "Massive API (No Key)"
+
     now = time.time()
     cached = _signal_cache.get(signal)
     if cached and (now - cached[0]) < 60:
         return cached[1], cached[2]
 
-    url = f"https://finviz.com/screener.ashx?v=111&s={signal}"
-    html_text = None
-    session_name = get_current_session_key()
-    min_vol = get_min_volume(session_name)
-
-    try:
-        time.sleep(random.uniform(1.0, 2.0))
-        res = finviz_session.get(url, timeout=20)
-        if res.status_code == 200:
-            html_text = res.text
-        else:
-            print(f"⚠️ Finviz session status {res.status_code} for {signal}", flush=True)
-    except Exception as e:
-        print(f"⚠️ Finviz session error ({signal}): {e}", flush=True)
-
-    if not html_text and _scraper is not None:
-        try:
-            res2 = _scraper.get(url, headers=FINVIZ_HEADERS, timeout=15)
-            if res2.status_code == 200:
-                html_text = res2.text
-        except Exception as e:
-            print(f"⚠️ Finviz cloudscraper error ({signal}): {e}", flush=True)
+    url = "https://api.massive.com/v2/snapshot/locale/us/markets/stocks/gainers"
+    params = {"apiKey": MASSIVE_API_KEY}
 
     stocks = []
-    if html_text:
-        p = FinvizRowsParser()
-        p.feed(html_text)
-        seen = set()
-        for row in p.rows:
-            t = str(row.get("row_key", "")).strip().upper()
-            if not t or t in seen:
-                continue
-            seen.add(t)
+    min_vol = get_min_volume(get_current_session_key())
 
-            price = to_float(row.get("price"))
-            if not price or price <= 0:
-                continue
+    try:
+        r = requests.get(url, params=params, timeout=12)
+        if r.status_code == 200:
+            tickers = r.json().get("tickers", [])
+            for row in tickers:
+                t = str(row.get("ticker", "")).upper().strip()
+                if not t or len(t) > 5 or not t.isalpha():
+                    continue
 
-            volume_val = to_float(row.get("volume"))
-            if volume_val is None or volume_val < min_vol:
-                continue
+                day = row.get("day", {}) or {}
+                last_trade = row.get("lastTrade", {}) or {}
+                prev_day = row.get("prevDay", {}) or {}
 
-            if is_excluded_sector(row):
-                continue
+                price = last_trade.get("p") or day.get("c") or prev_day.get("c") or 0
+                vol = day.get("v") or 0
+                chg_pct = row.get("todaysChangePerc") or 0
 
-            chg_val = to_float(row.get("change"))
-            if signal in ("ta_mostactive", "ta_unusualvolume") and (chg_val is None or chg_val <= 0):
-                continue
+                if not price or float(price) < 0.10:
+                    continue
+                if vol < min_vol:
+                    continue
 
-            chg_str = str(row.get("change", "0%"))
-            if chg_val is not None and chg_val > 0 and not chg_str.startswith("+"):
-                chg_str = "+" + chg_str
+                price_f = float(price)
+                chg_f = float(chg_pct)
+                if abs(chg_f) > 5000:
+                    continue
 
-            item = {
-                "ticker": t,
-                "price": price,
-                "change": chg_str,
-                "volume": str(row.get("volume", "-")),
-                "sector": str(row.get("sector", "-")),
-                "industry": str(row.get("industry", "-")),
-            }
-            _last_stocks_cache[t] = item
-            stocks.append(item)
-            if len(stocks) >= limit:
-                break
+                item = {
+                    "ticker": t,
+                    "price": round(price_f, 2),
+                    "change": f"{chg_f:+.2f}%",
+                    "volume": f"{int(vol):,}",
+                    "sector": "-",
+                    "industry": "-",
+                }
+                _last_stocks_cache[t] = item
+                stocks.append(item)
 
-    if stocks:
-        _signal_cache[signal] = (now, stocks, "Finviz")
-        save_signal_cache(signal, stocks)
-        return stocks, "Finviz"
+            if signal in ("ta_mostactive", "ta_unusualvolume"):
+                stocks.sort(key=lambda x: to_float(x["volume"]) or 0, reverse=True)
+            else:
+                stocks.sort(key=lambda x: to_float(x["change"]) or 0, reverse=True)
 
-    # عند فشل الجلب: اقرأ من الكاش بالذاكرة أو من الملف المشترك finviz_cache.json
+            stocks = stocks[:limit]
+            if stocks:
+                _signal_cache[signal] = (now, stocks, "Massive API")
+                save_signal_cache(signal, stocks)
+                return stocks, "Massive API"
+        else:
+            print(f"⚠️ Massive Snapshot status {r.status_code}: {r.text[:150]}", flush=True)
+    except Exception as e:
+        print(f"⚠️ Massive Snapshot Error: {e}", flush=True)
+
     if cached:
         return cached[1], cached[2]
-
     file_stocks = load_signal_cache(signal)
     if file_stocks:
-        return file_stocks[:limit], "Finviz (Cache)"
+        return file_stocks[:limit], "Massive API (Cache)"
+    return [], "Massive API"
 
-    return [], "Finviz"
+
+# --- الدالة الموحدة التي يعتمد عليها bot.py و api_server.py ---
+def fetch_finviz(signal, limit=12):
+    """يعتمد على Polygon/Massive API الرسمي أولاً لتجاوز حظر Finviz 403 على Render و GitHub Actions"""
+    return fetch_polygon_gainers(signal, limit=limit)
 
 
 def get_stock_info_fallback(ticker):
@@ -1072,7 +1067,8 @@ def tg_post(method, payload):
         resp = requests.post(f"{TG_API}/{method}", json=payload, timeout=15).json()
         if not resp.get("ok"):
             desc = str(resp.get("description", ""))
-            if "message is not modified" not in desc:
+            # تجاهل الأخطاء غير المؤثرة في السجل
+            if "message is not modified" not in desc and "query is too old" not in desc:
                 print(f"⚠️ TG API Error ({method}): {resp}", flush=True)
         return resp
     except Exception as e:
@@ -1124,7 +1120,7 @@ def show_signal_list(chat_id, message_id, sig_code, edit=True):
     sa_time = datetime.now(pytz.timezone("Asia/Riyadh")).strftime("%I:%M %p")
 
     if not stocks:
-        text = f"{titles.get(sig_code, sig_code)}\n\nتعذر جلب الأسهم من Finviz حالياً، يمكنك البحث عن أي سهم مباشرة بكتابة رمزه (مثل: <code>NVDA</code>)."
+        text = f"{titles.get(sig_code, sig_code)}\n\nتعذر جلب الأسهم حالياً، يمكنك البحث عن أي سهم مباشرة بكتابة رمزه (مثل: <code>NVDA</code>)."
         kb = {"inline_keyboard": [[{"text": "🔙 القائمة الرئيسية", "callback_data": "menu"}]]}
     else:
         text = (
