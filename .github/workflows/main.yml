@@ -27,9 +27,9 @@ on:
         description: "اختر السكربت المطلوب تشغيله"
         required: false
         type: choice
-        default: "telegram_radar_bot.py"
+        default: "bot.py"
         options:
-          - "telegram_radar_bot.py"
+          - "bot.py"
           - "main.py"
 
 concurrency:
@@ -149,6 +149,6 @@ jobs:
           RADAR_MAX_RUN_SECONDS: ${{ steps.market_check.outputs.max_run || '3600' }}
           RADAR_CYCLE_BUFFER: "20"
         run: |
-          SCRIPT="${{ inputs.script_to_run || 'telegram_radar_bot.py' }}"
+          SCRIPT="${{ inputs.script_to_run || 'bot.py' }}"
           echo "Running $SCRIPT ..."
           python -u "$SCRIPT"
