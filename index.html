@@ -43,17 +43,38 @@
     .chart-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; }
     .tf-buttons { display: flex; gap: 4px; flex-wrap: wrap; }
 
-    .plan-bar {
-      display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
-      background: #111827; border: 1px solid #1f2937; border-radius: 8px;
-      padding: 6px 10px; font-size: 12px;
+    .badge { background: #1f2937; padding: 2px 8px; border-radius: 4px; font-size: 12px; color: #60a5fa; }
+    .badge.ok { color: #22c55e; border: 1px solid #166534; background: rgba(34, 197, 94, 0.12); }
+    .badge.wait { color: #fbbf24; border: 1px solid #92400e; background: rgba(251, 191, 36, 0.1); }
+
+    /* السعر الحالي: خلفية بيضاء صريحة والرقم يتبدل أخضر / أحمر */
+    #livePrice {
+      background: #ffffff !important;
+      color: #111827;
+      font-weight: 800;
+      font-size: 13px;
+      padding: 3px 10px;
+      border-radius: 6px;
+      direction: ltr;
+      display: inline-block;
+      transition: color 0.2s ease;
     }
-    .plan-bar .badge { font-size: 11px; padding: 2px 7px; border-radius: 4px; background: #1f2937; }
-    .badge.ok { color: #22c55e; border: 1px solid #166534; }
-    .badge.wait { color: #fbbf24; border: 1px solid #92400e; }
-    .badge.stop { color: #fca5a5; border: 1px solid #991b1b; }
-    .badge.live-stop { color: #fdba74; border: 1px solid #c2410c; }
-    .badge.vwap { color: #60a5fa; border: 1px solid #1e40af; }
+    #livePrice.up { color: #16a34a; }
+    #livePrice.down { color: #dc2626; }
+
+    /* شريط Triple Power (شهري / أسبوعي / يومي) أسفل RSI */
+    .tp-row {
+      display: flex; gap: 6px; flex-wrap: wrap; align-items: center;
+      width: 100%; margin-top: 2px;
+    }
+    .tp-pill {
+      display: inline-flex; align-items: center; gap: 4px;
+      font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 6px;
+      background: #1f2937; border: 1px solid #4c1d95; color: #e9d5ff;
+    }
+    .tp-pill.pos { border-color: #166534; background: rgba(34, 197, 94, 0.12); color: #86efac; }
+    .tp-pill.neg { border-color: #991b1b; background: rgba(239, 68, 68, 0.12); color: #fca5a5; }
+    .tp-pill.na  { border-color: #374151; color: #9ca3af; }
 
     /* ارتفاع متوازن للشارت بدون فراغ أسود زائد */
     #chart {
@@ -72,7 +93,6 @@
     }
     .card h4 { color: #f97316; margin-bottom: 4px; font-size: 12px; }
     .card a { color: #60a5fa; text-decoration: none; }
-    .badge { background: #1f2937; padding: 2px 8px; border-radius: 4px; font-size: 12px; color: #60a5fa; }
 
     @media (max-width: 768px) {
       .layout { grid-template-columns: 1fr; }
@@ -106,27 +126,29 @@
 
   <main>
     <div class="chart-header">
-      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-        <h2 id="activeTicker" style="color:#fff; font-size:18px;">NVDA</h2>
-        <span id="livePrice" class="badge">--</span>
-        <span id="rsiBadge" class="badge">RSI: --</span>
+      <div style="display:flex; flex-direction:column; gap:6px; width:100%;">
+        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <h2 id="activeTicker" style="color:#fff; font-size:18px;">NVDA</h2>
+            <span id="livePrice" class="badge">--</span>
+            <span id="rsiBadge" class="badge">RSI: --</span>
+            <span id="confBadge" class="badge wait">انتظار (--)</span>
+          </div>
+          <div class="tf-buttons">
+            <button onclick="changeTF('1m', this)">1 دقيقة</button>
+            <button class="active" onclick="changeTF('15m', this)">15 دقيقة</button>
+            <button onclick="changeTF('2h', this)">ساعتين</button>
+            <button onclick="changeTF('1d', this)">يومي</button>
+            <button onclick="changeTF('1wk', this)">أسبوعي</button>
+          </div>
+        </div>
+        <!-- شارات Triple Power (شهري / أسبوعي / يومي) مباشرة أسفل RSI -->
+        <div class="tp-row" id="tpRow">
+          <span id="tpM" class="tp-pill na">شهري: --</span>
+          <span id="tpW" class="tp-pill na">أسبوعي: --</span>
+          <span id="tpD" class="tp-pill na">يومي: --</span>
+        </div>
       </div>
-      <div class="tf-buttons">
-        <button onclick="changeTF('1m', this)">1 دقيقة</button>
-        <button class="active" onclick="changeTF('15m', this)">15 دقيقة</button>
-        <button onclick="changeTF('2h', this)">ساعتين</button>
-        <button onclick="changeTF('1d', this)">يومي</button>
-        <button onclick="changeTF('1wk', this)">أسبوعي</button>
-      </div>
-    </div>
-
-    <!-- شريط Plan Pro v30 اللحظي -->
-    <div class="plan-bar" id="planBar">
-      <span id="confBadge" class="badge wait">Plan Pro: --</span>
-      <span id="vwapBadge" class="badge vwap">VWAP: --</span>
-      <span id="liveStopBadge" class="badge live-stop">متحرك: --</span>
-      <span id="finalStopBadge" class="badge stop">أساسي: --</span>
-      <span id="tpBadge" class="badge">TP1: --</span>
     </div>
 
     <div id="chart"></div>
@@ -148,6 +170,7 @@
   let currentTicker = "NVDA";
   let currentTF = "15m";
   let liveTimer = null;
+  let lastSeenPrice = null;
   let chart = null;
   let candleSeries = null;
   let ema50Series = null;
@@ -174,7 +197,6 @@
       rightPriceScale: {
         borderColor: "#1f2937",
         autoScale: true,
-        // تضييق الهوامش لإلغاء الفراغ الأسود الزائد فوق وتحت الشموع
         scaleMargins: { top: 0.06, bottom: 0.06 },
       },
       crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
@@ -188,7 +210,6 @@
       wickDownColor: "#ef4444",
     });
 
-    // متوسطات Plan Pro v30: EMA 50 / 100 / 200 + VWAP
     ema50Series = chart.addLineSeries({
       color: "#3b82f6", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: true, title: "50"
     });
@@ -218,7 +239,40 @@
     activePriceLines.push(ln);
   }
 
-  // --- حسابات Plan Pro v30 Live في المتصفح ---
+  function updateLivePriceBadge(price, tag) {
+    const el = document.getElementById("livePrice");
+    if (!el) return;
+    const p = Number(price);
+    if (lastSeenPrice !== null) {
+      if (p > lastSeenPrice) el.className = "badge up";
+      else if (p < lastSeenPrice) el.className = "badge down";
+    }
+    lastSeenPrice = p;
+    el.innerText = `$${p.toFixed(2)} ${tag ? '[' + tag + ']' : ''}`;
+  }
+
+  function updateTriplePowerUI(tp) {
+    const map = [
+      { id: "tpM", label: "شهري", item: tp && tp.m },
+      { id: "tpW", label: "أسبوعي", item: tp && tp.w },
+      { id: "tpD", label: "يومي", item: tp && tp.d },
+    ];
+    map.forEach(({ id, label, item }) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (!item || item.price === null || item.price === undefined) {
+        el.className = "tp-pill na";
+        el.innerText = `${label}: --`;
+      } else if (item.pos) {
+        el.className = "tp-pill pos";
+        el.innerText = `${label}: $${Number(item.price).toFixed(2)} ✅`;
+      } else {
+        el.className = "tp-pill neg";
+        el.innerText = `${label}: $${Number(item.price).toFixed(2)} ❌`;
+      }
+    });
+  }
+
   function calcEMA(candles, period) {
     if (!candles || candles.length === 0) return [];
     const k = 2 / (period + 1);
@@ -295,7 +349,6 @@
     const lastClose = Number(candles[candles.length - 1].close);
     const atr = calcATR(candles, 14) || lastClose * 0.015;
 
-    // EMA 50 / 100 / 200 & VWAP
     const ema50 = calcEMA(candles, 50);
     const ema100 = calcEMA(candles, 100);
     const ema200 = calcEMA(candles, 200);
@@ -308,31 +361,25 @@
 
     const lastE50 = ema50.length ? ema50[ema50.length - 1].value : null;
     const lastE100 = ema100.length ? ema100[ema100.length - 1].value : null;
-    const lastE200 = ema200.length ? ema200[ema200.length - 1].value : null;
     const lastVwap = vwap.length ? vwap[vwap.length - 1].value : null;
 
-    // تلوين شموع السيولة السوداء
     const { styled, lastIsBlack } = styleBlackLiquidityCandles(candles);
     candleSeries.setData(styled);
 
-    // الوقف الأساسي (Swing Low * 0.995 أو close - ATR * 1.5)
     const swingLookback = candles.slice(-25);
     const swingLow = Math.min(...swingLookback.map(c => c.low));
     const hasStruct = swingLow < lastClose * 0.985;
     const finalStop = hasStruct ? Number((swingLow * 0.995).toFixed(2)) : Number((lastClose - atr * 1.5).toFixed(2));
 
-    // الوقف المتحرك (lowest(low, 6) - ATR * 0.25)
     const recent6 = candles.slice(-6);
     const liveStop = Number((Math.min(...recent6.map(c => c.low)) - atr * 0.25).toFixed(2));
 
-    // أهداف Plan Pro المتدرجة (TP1 / TP2 / TP3)
     const stepMult = currentTF === "1wk" ? 1.4 : (currentTF === "1d" ? 0.9 : 1.5);
     const step = atr * stepMult;
     const tp1 = Number((lastClose + step).toFixed(2));
     const tp2 = Number((lastClose + step * 2).toFixed(2));
     const tp3 = Number((lastClose + step * 3).toFixed(2));
 
-    // إعادة رسم الخطوط بدون تكرار
     clearPriceLines();
 
     (data.resistances || []).forEach((r, i) => {
@@ -342,34 +389,29 @@
       addPriceLine({ price: s, color: "#22c55e", lineWidth: 1, lineStyle: 2, title: `S${i + 1}` });
     });
 
-    // الوقف الأساسي
-    addPriceLine({
-      price: finalStop, color: "#dc2626", lineWidth: 2, lineStyle: 0, title: "وقف أساسي"
-    });
-    // الوقف المتحرك
-    addPriceLine({
-      price: liveStop, color: "#ff6d00", lineWidth: 2, lineStyle: 1, title: "وقف متحرك"
-    });
-    // أهداف Plan Pro
+    addPriceLine({ price: finalStop, color: "#dc2626", lineWidth: 2, lineStyle: 0, title: "وقف أساسي" });
+    addPriceLine({ price: liveStop, color: "#ff6d00", lineWidth: 2, lineStyle: 1, title: "وقف متحرك" });
+
     [tp1, tp2, tp3].forEach((lvl, idx) => {
       const broken = lastClose > lvl;
       addPriceLine({
         price: lvl,
         color: broken ? "#089981" : "#22c55e",
-        lineWidth: idx === 0 ? 1 : 1,
+        lineWidth: 1,
         lineStyle: idx === 2 ? 3 : 2,
         title: broken ? `دعم ${idx + 1}` : `TP${idx + 1}`,
       });
     });
 
-    // حساب سكور الكونفلونس المبسط
+    // حساب كونفلونس الدخول (يشمل الشهري/الأسبوعي/اليومي)
     let score = 0;
-    if (lastVwap !== null && lastClose >= lastVwap) score += 2;
-    if (lastE50 !== null && lastClose >= lastE50) score += 2;
+    if (data.triple_power && data.triple_power.m && data.triple_power.m.pos) score += 2;
+    if (data.triple_power && data.triple_power.w && data.triple_power.w.pos) score += 2;
+    if (data.triple_power && data.triple_power.d && data.triple_power.d.pos) score += 1;
+    if (lastVwap !== null && lastClose >= lastVwap) score += 1;
+    if (lastE50 !== null && lastClose >= lastE50) score += 1;
     if (lastE100 !== null && lastClose >= lastE100) score += 1;
-    if (lastE200 !== null && lastClose >= lastE200) score += 1;
-    if (lastClose > finalStop) score += 1;
-    if (lastIsBlack) score += 2;
+    if (lastIsBlack) score += 1;
 
     const confEl = document.getElementById("confBadge");
     if (score >= 5) {
@@ -380,19 +422,7 @@
       confEl.innerText = `انتظار (${score}/9)`;
     }
 
-    const vwapEl = document.getElementById("vwapBadge");
-    if (lastVwap !== null) {
-      const above = lastClose >= lastVwap;
-      vwapEl.innerText = `VWAP: $${lastVwap.toFixed(2)} ${above ? "↑" : "↓"}`;
-      vwapEl.style.color = above ? "#22c55e" : "#ef4444";
-    } else {
-      vwapEl.innerText = "VWAP: غير متاح";
-      vwapEl.style.color = "#9ca3af";
-    }
-
-    document.getElementById("liveStopBadge").innerText = `وقف متحرك: $${liveStop.toFixed(2)}`;
-    document.getElementById("finalStopBadge").innerText = `وقف أساسي: $${finalStop.toFixed(2)}`;
-    document.getElementById("tpBadge").innerText = `TP1: $${tp1.toFixed(2)} | TP2: $${tp2.toFixed(2)}`;
+    updateTriplePowerUI(data.triple_power);
   }
 
   window.addEventListener("resize", () => {
@@ -435,9 +465,13 @@
   async function selectTicker(ticker) {
     if (!ticker) return;
     currentTicker = ticker.toUpperCase().trim();
+    lastSeenPrice = null;
     document.getElementById("activeTicker").innerText = currentTicker;
-    document.getElementById("livePrice").innerText = "--";
+    const priceEl = document.getElementById("livePrice");
+    priceEl.className = "badge";
+    priceEl.innerText = "--";
     document.getElementById("rsiBadge").innerText = "RSI: --";
+    updateTriplePowerUI(null);
     loadCandles();
     loadDetails();
     startLiveUpdates();
@@ -464,7 +498,7 @@
       initChart();
       applyPlanProOverlay(data);
 
-      document.getElementById("livePrice").innerText = `$${data.close} ${data.live_tag ? '[' + data.live_tag + ']' : ''}`;
+      updateLivePriceBadge(data.close, data.live_tag);
       document.getElementById("rsiBadge").innerText = `RSI: ${data.rsi}`;
 
       chart.timeScale().fitContent();
@@ -502,7 +536,7 @@
 
         applyPlanProOverlay(data);
 
-        document.getElementById("livePrice").innerText = `$${data.close} ${data.live_tag ? '[' + data.live_tag + ']' : ''}`;
+        updateLivePriceBadge(data.close, data.live_tag);
         document.getElementById("rsiBadge").innerText = `RSI: ${data.rsi}`;
       } catch (e) {
         console.log("Live update error:", e);
@@ -510,7 +544,6 @@
     }, 5000);
   }
 
-  // التشغيل الأولي
   loadScanner("ta_topgainers");
   selectTicker("NVDA");
 </script>
