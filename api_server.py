@@ -212,7 +212,7 @@ def _fetch_sahmk_list(signal: str, limit: int = 12):
 
 
 # =========================================================
-# جلب مباشر واحتياطي من Finviz للأسهم الأمريكية
+# جلب مباشر واحتياطي من Finviz و Yahoo Finance للأسهم الأمريكية
 # =========================================================
 def _fetch_finviz_direct(signal: str = "ta_topgainers", limit: int = 12):
     """جلب مباشر واحتياطي من Finviz في حال غياب دالة fetch_finviz من bot.py."""
@@ -248,6 +248,53 @@ def _fetch_finviz_direct(signal: str = "ta_topgainers", limit: int = 12):
             })
         if stocks:
             return stocks, "Finviz (Direct)"
+    except Exception:
+        pass
+    return [], ""
+
+
+def _fetch_yahoo_us_scanner(signal: str = "ta_topgainers", limit: int = 12):
+    """مصدر احتياطي مجاني وموثوق من Yahoo Finance عند حظر Finviz."""
+    scr_map = {
+        "ta_topgainers": "day_gainers",
+        "ta_mostactive": "most_actives",
+        "ta_newhigh": "growth_technology_stocks",
+    }
+    scr_id = scr_map.get(signal, "day_gainers")
+    url = f"https://query1.finance.yahoo.com/v1/finance/screener/predefined/saved?formatted=false&lang=en-US&region=US&scrIds={scr_id}&count={limit}"
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/124.0.0.0 Safari/537.36"
+        )
+    }
+    try:
+        resp = requests.get(url, headers=headers, timeout=10)
+        if resp.status_code != 200:
+            return [], ""
+        data = resp.json()
+        quotes = (
+            data.get("finance", {})
+            .get("result", [{}])[0]
+            .get("quotes", [])
+        )
+        stocks = []
+        for q in quotes[:limit]:
+            sym = str(q.get("symbol") or "").strip()
+            if not sym:
+                continue
+            price = _safe_float(q.get("regularMarketPrice", 0), default=0.0, ndigits=2)
+            pct = q.get("regularMarketChangePercent")
+            vol = q.get("regularMarketVolume")
+            stocks.append({
+                "ticker": sym,
+                "price": price,
+                "change": f"{float(pct):+.2f}%" if pct is not None else "",
+                "volume": f"{int(vol):,}" if vol is not None else "-",
+            })
+        if stocks:
+            return stocks, "Yahoo Finance"
     except Exception:
         pass
     return [], ""
@@ -323,7 +370,7 @@ def serve_home():
 
 @app.get("/api/scanner")
 def api_scanner(signal: str = "ta_topgainers", limit: int = 12):
-    """جلب الأسهم من sahmk.sa للسوق السعودي، ومن Finviz للسوق الأمريكي"""
+    """جلب الأسهم من sahmk.sa للسوق السعودي، ومن Finviz (مع بديل Yahoo) للسوق الأمريكي"""
     if signal in ("sa_high", "sa_low"):
         stocks, source = _fetch_sahmk_list(signal, limit=limit)
         return {"signal": signal, "source": source, "stocks": stocks or []}
@@ -336,6 +383,8 @@ def api_scanner(signal: str = "ta_topgainers", limit: int = 12):
             stocks, source = [], ""
     if not stocks:
         stocks, source = _fetch_finviz_direct(signal, limit=limit)
+    if not stocks:
+        stocks, source = _fetch_yahoo_us_scanner(signal, limit=limit)
     if not stocks:
         try:
             stocks = load_signal_cache(signal)[:limit]
@@ -430,6 +479,14 @@ def api_candles(ticker: str, tf: str = "15m"):
                     fh = fetch_finnhub_quote(t)
                     if fh and fh.get("price"):
                         live_p, live_tag = float(fh["price"]), "LIVE"
+                if live_p is None:
+                    fh_key = (os.environ.get("FINNHUB_API_KEY") or os.environ.get("FINNHUB_TOKEN") or "").strip()
+                    if fh_key:
+                        r = requests.get(f"https://finnhub.io/api/v1/quote?symbol={t}&token={fh_key}", timeout=8)
+                        if r.status_code == 200:
+                            q = r.json()
+                            if q.get("c") and float(q["c"]) > 0:
+                                live_p, live_tag = float(q["c"]), "LIVE"
             except Exception:
                 pass
 
