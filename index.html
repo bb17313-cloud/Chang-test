@@ -41,7 +41,24 @@
 
     main { display: flex; flex-direction: column; padding: 10px; gap: 8px; min-width: 0; }
     .chart-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; }
-    .tf-buttons { display: flex; gap: 4px; flex-wrap: wrap; }
+
+    /* شريط الفريمات على سطر واحد متحرك أفقياً */
+    .tf-buttons {
+      display: flex;
+      gap: 4px;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      max-width: 100%;
+      padding-bottom: 2px;
+    }
+    .tf-buttons::-webkit-scrollbar { display: none; }
+    .tf-buttons button {
+      flex: 0 0 auto;
+      white-space: nowrap;
+      padding: 5px 10px;
+    }
 
     .badge { background: #1f2937; padding: 2px 8px; border-radius: 4px; font-size: 12px; color: #60a5fa; }
     .badge.ok { color: #22c55e; border: 1px solid #166534; background: rgba(34, 197, 94, 0.12); }
@@ -147,10 +164,13 @@
           </div>
           <div class="tf-buttons">
             <button onclick="changeTF('1m', this)">1 دقيقة</button>
+            <button onclick="changeTF('5m', this)">5 دقائق</button>
             <button class="active" onclick="changeTF('15m', this)">15 دقيقة</button>
+            <button onclick="changeTF('1h', this)">ساعة</button>
             <button onclick="changeTF('2h', this)">ساعتين</button>
             <button onclick="changeTF('1d', this)">يومي</button>
             <button onclick="changeTF('1wk', this)">أسبوعي</button>
+            <button onclick="changeTF('1mo', this)">شهري</button>
           </div>
         </div>
         <div class="tp-row" id="tpRow">
@@ -178,12 +198,8 @@
 </div>
 
 <script>
-  // =========================================================
-  // إعداد شكل الشارات:
-  // true  = التصميم الجديد (نصوص نظيفة على يسار الشارت، محور السعر الأيمن للسعر الحالي فقط)
-  // false = التصميم السابق (شارات مربعة ملونة على يمين الشارت فوق محور السعر)
-  // =========================================================
-  const USE_LEFT_LABELS = true;
+  // false = التصميم السابق (شارات مربعة ملونة واضحة على يمين الشارت)
+  const USE_LEFT_LABELS = false;
 
   let currentTicker = "NVDA";
   let currentTF = "15m";
@@ -479,7 +495,6 @@
 
     const lastE50 = ema50.length ? ema50[ema50.length - 1].value : null;
     const lastE100 = ema100.length ? ema100[ema100.length - 1].value : null;
-    const lastE200 = ema200.length ? ema200[ema200.length - 1].value : null;
     const lastVwap = vwap.length ? vwap[vwap.length - 1].value : null;
 
     const { styled, lastIsBlack } = styleBlackLiquidityCandles(candles);
@@ -494,7 +509,7 @@
     const recentTrail = candles.slice(-trailBars);
     const liveStop = Number((Math.min(...recentTrail.map(c => c.low)) - atr * 0.25).toFixed(2));
 
-    const stepMult = currentTF === "1wk" ? 1.4 : (currentTF === "1d" ? 0.9 : 1.5);
+    const stepMult = currentTF === "1mo" ? 1.6 : (currentTF === "1wk" ? 1.4 : (currentTF === "1d" ? 0.9 : 1.5));
     const step = atr * stepMult;
     const tp1 = Number((lastClose + step).toFixed(2));
     const tp2 = Number((lastClose + step * 2).toFixed(2));
@@ -502,31 +517,21 @@
 
     clearPriceLines();
 
-    // المقاومات والأهداف (أخضر)
+    (data.resistances || []).forEach((r, i) => {
+      addLevelLine(r, `R${i + 1}`, "#ef4444", 2, 1);
+    });
+    (data.supports || []).forEach((s, i) => {
+      addLevelLine(s, `S${i + 1}`, "#22c55e", 2, 1);
+    });
+
+    addLevelLine(finalStop, "وقف أساسي", "#dc2626", 0, 2);
+    addLevelLine(liveStop, "وقف متحرك", "#ff6d00", 1, 2);
+
     [tp1, tp2, tp3].forEach((lvl, idx) => {
       const broken = lastClose > lvl;
       addLevelLine(lvl, broken ? `دعم ${idx + 1}` : `TP${idx + 1}`, broken ? "#089981" : "#22c55e", idx === 2 ? 3 : 2, 1);
     });
-    (data.resistances || []).forEach((r, i) => {
-      addLevelLine(r, `R${i + 1}`, "#4ade80", 2, 1);
-    });
 
-    // المتوسطات و VWAP على اليسار عند تفعيل التصميم الجديد
-    if (USE_LEFT_LABELS) {
-      if (lastVwap !== null) addLevelLine(lastVwap, "VWAP", "#3b82f6", 0, 1);
-      if (lastE50  !== null) addLevelLine(lastE50,  "MA 50", "#818cf8", 3, 1);
-      if (lastE100 !== null) addLevelLine(lastE100, "MA 100", "#a855f7", 3, 1);
-      if (lastE200 !== null) addLevelLine(lastE200, "MA 200", "#c084fc", 3, 1);
-    }
-
-    // الدعوم والوقف (أحمر وبرتقالي)
-    (data.supports || []).forEach((s, i) => {
-      addLevelLine(s, `S${i + 1}`, "#ef4444", 2, 1);
-    });
-    addLevelLine(liveStop, "وقف متحرك", "#f97316", 1, 2);
-    addLevelLine(finalStop, "وقف أساسي", "#dc2626", 0, 2);
-
-    // حساب كونفلونس الدخول
     let score = 0;
     if (data.triple_power && data.triple_power.m && data.triple_power.m.pos) score += 2;
     if (data.triple_power && data.triple_power.w && data.triple_power.w.pos) score += 2;
