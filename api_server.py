@@ -1,5 +1,7 @@
+import re
 import time
 import numpy as np
+import requests
 import yfinance as yf
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -27,7 +29,7 @@ if compute_rsi is None:
         rs = gain / loss.replace(0, np.nan)
         return 100 - (100 / (1 + rs))
 
-fetch_finviz = getattr(bot, "fetch_finviz", lambda *a, **kw: ([], ""))
+_bot_fetch_finviz = getattr(bot, "fetch_finviz", None)
 load_signal_cache = getattr(bot, "load_signal_cache", lambda *a, **kw: [])
 fetch_news = getattr(bot, "fetch_news", lambda *a, **kw: [])
 fetch_sec = getattr(bot, "fetch_sec", lambda *a, **kw: ("غير متاح", ""))
@@ -82,6 +84,56 @@ def normalize_ticker(ticker: str) -> str:
     if t_up.isdigit() and len(t_up) == 4:
         return f"{t_up}.SR"
     return t_up
+
+
+def _safe_float(val, default=0.0, ndigits=4):
+    """حماية القيم من NaN أو inf حتى لا يرجع FastAPI خطأ 500."""
+    try:
+        f = float(val)
+        if np.isnan(f) or np.isinf(f):
+            return default
+        return round(f, ndigits)
+    except Exception:
+        return default
+
+
+def _fetch_finviz_direct(signal: str = "ta_topgainers", limit: int = 12):
+    """جلب مباشر واحتياطي من Finviz في حال غياب دالة fetch_finviz من bot.py."""
+    try:
+        url = f"https://finviz.com/screener.ashx?v=111&s={signal}&o=-change"
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/124.0.0.0 Safari/537.36"
+            )
+        }
+        resp = requests.get(url, headers=headers, timeout=10)
+        if resp.status_code != 200:
+            return [], ""
+        html = resp.text
+        tickers = []
+        seen = set()
+        for m in re.finditer(r'quote\.ashx\?t=([A-Z.\-]{1,6})&', html):
+            sym = m.group(1)
+            if sym not in seen:
+                seen.add(sym)
+                tickers.append(sym)
+                if len(tickers) >= limit:
+                    break
+        stocks = []
+        for sym in tickers:
+            stocks.append({
+                "ticker": sym,
+                "price": 0,
+                "change": "",
+                "volume": "-",
+            })
+        if stocks:
+            return stocks, "Finviz (Direct)"
+    except Exception:
+        pass
+    return [], ""
 
 
 _tp_cache = {}
@@ -148,12 +200,22 @@ def serve_home():
 
 @app.get("/api/scanner")
 def api_scanner(signal: str = "ta_topgainers", limit: int = 12):
-    """جلب الأسهم من Finviz فقط مع الرجوع للكاش المشترك finviz_cache.json عند الحظر"""
-    stocks, source = fetch_finviz(signal, limit=limit)
+    """جلب الأسهم من Finviz مع بديل مباشر وكاش عند الحظر أو غياب الدالة"""
+    stocks, source = [], ""
+    if _bot_fetch_finviz is not None:
+        try:
+            stocks, source = _bot_fetch_finviz(signal, limit=limit)
+        except Exception:
+            stocks, source = [], ""
     if not stocks:
-        stocks = load_signal_cache(signal)[:limit]
-        if stocks:
-            source = "Finviz (Cache)"
+        stocks, source = _fetch_finviz_direct(signal, limit=limit)
+    if not stocks:
+        try:
+            stocks = load_signal_cache(signal)[:limit]
+            if stocks:
+                source = "Finviz (Cache)"
+        except Exception:
+            stocks = []
     return {"signal": signal, "source": source, "stocks": stocks or []}
 
 
@@ -186,106 +248,132 @@ def api_stock_details(ticker: str):
 
 @app.get("/api/candles/{ticker}")
 def api_candles(ticker: str, tf: str = "15m"):
-    t = normalize_ticker(ticker)
-    is_saudi = t.endswith(".SR")
+    try:
+        t = normalize_ticker(ticker)
+        is_saudi = t.endswith(".SR")
 
-    if tf == "1m":
-        cfg = {"period": "1d", "interval": "1m", "bars": 120, "resample": None}
-    else:
-        cfg = TF_CONFIG.get(tf, TF_CONFIG["15m"])
+        tf_norm = str(tf or "15m").strip().lower()
+        tf_alias = {
+            "d": "1d",
+            "day": "1d",
+            "daily": "1d",
+            "w": "1wk",
+            "1w": "1wk",
+            "week": "1wk",
+            "weekly": "1wk",
+        }
+        tf_norm = tf_alias.get(tf_norm, tf_norm)
 
-    # تعطيل prepost للأسهم والمؤشرات السعودية حتى لا تعود بيانات فارغة من yfinance
-    use_prepost = (not is_saudi) and (tf in ("1m", "15m", "2h"))
-    df = yf.Ticker(t).history(
-        period=cfg["period"],
-        interval=cfg["interval"],
-        prepost=use_prepost,
-    )
-    if df is None or df.empty:
-        return {"error": f"لا توجد بيانات للرمز {t}"}
+        if tf_norm == "1m":
+            cfg = {"period": "1d", "interval": "1m", "bars": 120, "resample": None}
+        else:
+            cfg = TF_CONFIG.get(tf_norm, TF_CONFIG.get("15m", {"period": "5d", "interval": "15m", "bars": 120, "resample": None}))
 
-    if cfg.get("resample"):
-        df = df.resample(cfg["resample"]).agg({
-            "Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"
-        }).dropna()
+        # تعطيل prepost للأسهم والمؤشرات السعودية حتى لا تعود بيانات فارغة من yfinance
+        use_prepost = (not is_saudi) and (tf_norm in ("1m", "15m", "2h"))
+        df = yf.Ticker(t).history(
+            period=cfg["period"],
+            interval=cfg["interval"],
+            prepost=use_prepost,
+        )
+        if df is None or df.empty:
+            return {"error": f"لا توجد بيانات للرمز {t}"}
 
-    live_p, live_tag = None, None
-    if is_saudi and not t.startswith("^") and fetch_sahmk_quote is not None:
-        sq = fetch_sahmk_quote(t)
-        if sq and sq.get("price"):
-            live_p, live_tag = float(sq["price"]), "SAHMK"
-    else:
-        live_p, live_tag = fetch_true_prepost_price(t)
-        if live_p is None:
-            fh = fetch_finnhub_quote(t)
-            if fh and fh.get("price"):
-                live_p, live_tag = float(fh["price"]), "LIVE"
+        if cfg.get("resample"):
+            df = df.resample(cfg["resample"]).agg({
+                "Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"
+            }).dropna()
 
-    if live_p is not None:
-        df.iloc[-1, df.columns.get_loc("Close")] = live_p
-        df.iloc[-1, df.columns.get_loc("High")] = max(float(df["High"].iloc[-1]), live_p)
-        df.iloc[-1, df.columns.get_loc("Low")] = min(float(df["Low"].iloc[-1]), live_p)
+        df = df.dropna(subset=["Open", "High", "Low", "Close"])
+        if df.empty:
+            return {"error": f"لا توجد بيانات صالحة للرمز {t}"}
 
-    df["EMA9"] = df["Close"].ewm(span=9, adjust=False).mean()
-    df["EMA20"] = df["Close"].ewm(span=20, adjust=False).mean()
-    df["RSI"] = compute_rsi(df["Close"], 14)
+        live_p, live_tag = None, None
+        if is_saudi and not t.startswith("^") and fetch_sahmk_quote is not None:
+            try:
+                sq = fetch_sahmk_quote(t)
+                if sq and sq.get("price"):
+                    live_p, live_tag = float(sq["price"]), "SAHMK"
+            except Exception:
+                pass
+        elif not is_saudi:
+            try:
+                live_p, live_tag = fetch_true_prepost_price(t)
+                if live_p is None:
+                    fh = fetch_finnhub_quote(t)
+                    if fh and fh.get("price"):
+                        live_p, live_tag = float(fh["price"]), "LIVE"
+            except Exception:
+                pass
 
-    df = df.tail(cfg["bars"]).copy()
+        if live_p is not None and not np.isnan(live_p) and not np.isinf(live_p):
+            df.iloc[-1, df.columns.get_loc("Close")] = live_p
+            df.iloc[-1, df.columns.get_loc("High")] = max(float(df["High"].iloc[-1]), live_p)
+            df.iloc[-1, df.columns.get_loc("Low")] = min(float(df["Low"].iloc[-1]), live_p)
 
-    highs = df["High"].values
-    lows = df["Low"].values
-    closes = df["Close"].values
-    n = len(df)
-    last_close = float(closes[-1])
-    price_range = max(float(highs.max()) - float(lows.min()), 1e-6)
+        df["EMA9"] = df["Close"].ewm(span=9, adjust=False).mean()
+        df["EMA20"] = df["Close"].ewm(span=20, adjust=False).mean()
+        df["RSI"] = compute_rsi(df["Close"], 14)
 
-    raw_supply, raw_demand = [], []
-    win = 3
-    for i in range(win, n - win):
-        if highs[i] == max(highs[i - win:i + win + 1]):
-            raw_supply.append(float(highs[i]))
-        if lows[i] == min(lows[i - win:i + win + 1]):
-            raw_demand.append(float(lows[i]))
+        df = df.tail(cfg["bars"]).copy()
 
-    def merge_levels(levels, min_gap, desc=True):
-        levels = sorted(levels, reverse=desc)
-        merged = []
-        for lv in levels:
-            if not merged or abs(merged[-1] - lv) >= min_gap:
-                merged.append(lv)
-        return merged
+        highs = df["High"].values
+        lows = df["Low"].values
+        closes = df["Close"].values
+        n = len(df)
+        last_close = float(closes[-1])
+        price_range = max(float(highs.max()) - float(lows.min()), 1e-6)
 
-    min_gap = price_range * 0.075
-    resistances = merge_levels([lv for lv in raw_supply if lv > last_close * 1.005], min_gap, desc=False)[:2]
-    supports = merge_levels([lv for lv in raw_demand if lv < last_close * 0.995], min_gap, desc=True)[:2]
+        raw_supply, raw_demand = [], []
+        win = 3
+        for i in range(win, n - win):
+            if highs[i] == max(highs[i - win:i + win + 1]):
+                raw_supply.append(float(highs[i]))
+            if lows[i] == min(lows[i - win:i + win + 1]):
+                raw_demand.append(float(lows[i]))
 
-    candles, ema9_line, ema20_line = [], [], []
-    for idx, row in df.iterrows():
-        ts = int(idx.timestamp())
-        vol_val = float(row["Volume"]) if "Volume" in row and not np.isnan(row["Volume"]) else 0.0
-        candles.append({
-            "time": ts,
-            "open": round(float(row["Open"]), 4),
-            "high": round(float(row["High"]), 4),
-            "low": round(float(row["Low"]), 4),
-            "close": round(float(row["Close"]), 4),
-            "volume": round(vol_val, 0),
-        })
-        ema9_line.append({"time": ts, "value": round(float(row["EMA9"]), 4)})
-        ema20_line.append({"time": ts, "value": round(float(row["EMA20"]), 4)})
+        def merge_levels(levels, min_gap, desc=True):
+            levels = sorted(levels, reverse=desc)
+            merged = []
+            for lv in levels:
+                if not merged or abs(merged[-1] - lv) >= min_gap:
+                    merged.append(lv)
+            return merged
 
-    triple_power = compute_triple_power_stops(t, last_close)
+        min_gap = price_range * 0.075
+        resistances = merge_levels([lv for lv in raw_supply if lv > last_close * 1.005], min_gap, desc=False)[:2]
+        supports = merge_levels([lv for lv in raw_demand if lv < last_close * 0.995], min_gap, desc=True)[:2]
 
-    return {
-        "ticker": t,
-        "tf": tf,
-        "live_tag": live_tag or "",
-        "close": round(last_close, 4),
-        "rsi": round(float(df["RSI"].iloc[-1]), 1),
-        "resistances": [round(r, 4) for r in resistances],
-        "supports": [round(s, 4) for s in supports],
-        "candles": candles,
-        "ema9": ema9_line,
-        "ema20": ema20_line,
-        "triple_power": triple_power,
-    }
+        candles, ema9_line, ema20_line = [], [], []
+        for idx, row in df.iterrows():
+            ts = int(idx.timestamp())
+            vol_val = _safe_float(row.get("Volume", 0.0), default=0.0, ndigits=0)
+            candles.append({
+                "time": ts,
+                "open": _safe_float(row["Open"]),
+                "high": _safe_float(row["High"]),
+                "low": _safe_float(row["Low"]),
+                "close": _safe_float(row["Close"]),
+                "volume": vol_val,
+            })
+            ema9_line.append({"time": ts, "value": _safe_float(row["EMA9"])})
+            ema20_line.append({"time": ts, "value": _safe_float(row["EMA20"])})
+
+        triple_power = compute_triple_power_stops(t, last_close)
+        rsi_val = _safe_float(df["RSI"].iloc[-1], default=50.0, ndigits=1)
+
+        return {
+            "ticker": t,
+            "tf": tf_norm,
+            "live_tag": live_tag or "",
+            "close": _safe_float(last_close),
+            "rsi": rsi_val,
+            "resistances": [_safe_float(r) for r in resistances],
+            "supports": [_safe_float(s) for s in supports],
+            "candles": candles,
+            "ema9": ema9_line,
+            "ema20": ema20_line,
+            "triple_power": triple_power,
+        }
+    except Exception as e:
+        return {"error": f"خطأ أثناء جلب البيانات: {e}"}
