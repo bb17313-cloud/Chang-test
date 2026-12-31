@@ -1,6 +1,7 @@
 import os
 import re
 import time
+import urllib.parse
 import requests
 import pandas as pd
 import yfinance as yf
@@ -17,6 +18,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY", "").strip()
 
 # إعدادات الفريمات الزمنية (يشمل 1m, 5m, 15m, 1h, 2h, 1d, 1wk, 1mo)
 TF_CONFIG = {
@@ -60,6 +63,29 @@ def _safe_float(val, default=0.0, ndigits=2):
         return round(float(val), ndigits)
     except Exception:
         return default
+
+
+def translate_to_ar(text: str) -> str:
+    """ترجمة النص تلقائياً إلى العربية عبر Google Translate API المجانية."""
+    text = str(text or "").strip()
+    if not text:
+        return text
+    try:
+        q = urllib.parse.quote(text)
+        url = (
+            "https://translate.googleapis.com/translate_a/single"
+            f"?client=gtx&sl=auto&tl=ar&dt=t&q={q}"
+        )
+        r = requests.get(url, timeout=6)
+        if r.status_code == 200:
+            data = r.json()
+            if isinstance(data, list) and data and isinstance(data[0], list):
+                translated = "".join(part[0] for part in data[0] if part and part[0])
+                if translated.strip():
+                    return translated.strip()
+    except Exception:
+        pass
+    return text
 
 
 def calc_rsi(series: pd.Series, period: int = 14) -> float:
@@ -342,9 +368,117 @@ def api_candles(ticker: str, tf: str = Query("15m")):
 
 @app.get("/api/stock/{ticker}")
 def api_stock_details(ticker: str):
+    raw_t = ticker.strip().upper()
+    is_saudi = is_saudi_ticker(raw_t)
+    t = normalize_ticker(raw_t)
+
+    news_text = "لا توجد أخبار عاجلة حالياً."
+    short_line = ""
+    splits_line = ""
+    sec_summary = "لا توجد إفصاحات حديثة."
+
+    # 1. جلب البيانات من Finnhub للسوق الأمريكي إذا كان المفتاح موجوداً
+    if not is_saudi and FINNHUB_API_KEY:
+        try:
+            # أ) آخر خبر من Finnhub + ترجمة تلقائية للعربية
+            today = time.strftime("%Y-%m-%d")
+            week_ago = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 7 * 86400))
+            n_url = (
+                f"https://finnhub.io/api/v1/company-news"
+                f"?symbol={raw_t}&from={week_ago}&to={today}&token={FINNHUB_API_KEY}"
+            )
+            nr = requests.get(n_url, timeout=6)
+            if nr.status_code == 200:
+                items = nr.json() or []
+                if items:
+                    top = items[0]
+                    headline = str(top.get("headline") or "").strip()
+                    source = str(top.get("source") or "").strip()
+                    if headline:
+                        headline_ar = translate_to_ar(headline)
+                        news_text = f"{headline_ar} ({source})" if source else headline_ar
+
+            # ب) عدد التقييمات وتوصيات المحللين من Finnhub
+            r_url = (
+                f"https://finnhub.io/api/v1/stock/recommendation"
+                f"?symbol={raw_t}&token={FINNHUB_API_KEY}"
+            )
+            rr = requests.get(r_url, timeout=6)
+            if rr.status_code == 200:
+                recs = rr.json() or []
+                if recs:
+                    latest = recs[0]
+                    sb = int(latest.get("strongBuy", 0))
+                    b = int(latest.get("buy", 0))
+                    h = int(latest.get("hold", 0))
+                    s = int(latest.get("sell", 0))
+                    ss = int(latest.get("strongSell", 0))
+                    total = sb + b + h + s + ss
+                    if total > 0:
+                        short_line = (
+                            f"📊 تقييمات المحللين ({total} تقييم): "
+                            f"شراء {sb + b} | احتفاظ {h} | بيع {s + ss}"
+                        )
+
+            # ج) إفصاحات SEC من Finnhub
+            f_url = (
+                f"https://finnhub.io/api/v1/stock/filings"
+                f"?symbol={raw_t}&token={FINNHUB_API_KEY}"
+            )
+            fr = requests.get(f_url, timeout=6)
+            if fr.status_code == 200:
+                filings = fr.json() or []
+                lines = []
+                for f_item in filings[:3]:
+                    form = f_item.get("form", "")
+                    dt = str(f_item.get("filedDate", ""))[:10]
+                    if form:
+                        lines.append(f"• نموذج {form} بتاريخ {dt}")
+                if lines:
+                    sec_summary = "\n".join(lines)
+        except Exception:
+            pass
+
+    # 2. إكمال بيانات الشورت والتقسيمات (وخبر بديل إذا لم يرجع من Finnhub) عبر yfinance
+    try:
+        tk = yf.Ticker(t)
+        info = tk.info or {}
+
+        if news_text == "لا توجد أخبار عاجلة حالياً.":
+            news_list = tk.news or []
+            if news_list:
+                top = news_list[0]
+                content = top.get("content") or {}
+                title = top.get("title") or content.get("title") or ""
+                publisher = (
+                    top.get("publisher")
+                    or (content.get("provider") or {}).get("displayName")
+                    or ""
+                )
+                if title:
+                    title_ar = translate_to_ar(title)
+                    news_text = f"{title_ar} ({publisher})" if publisher else title_ar
+
+        if not is_saudi:
+            sp = info.get("shortPercentOfFloat")
+            sr = info.get("shortRatio")
+            if sp is not None:
+                s_txt = f"نسبة الشورت: {float(sp) * 100:.2f}%"
+                if sr is not None:
+                    s_txt += f" | Days to Cover: {float(sr):.1f}"
+                short_line = f"{short_line}<br>{s_txt}" if short_line else s_txt
+
+        splits = tk.splits
+        if splits is not None and not splits.empty:
+            last_date = splits.index[-1].strftime("%Y-%m-%d")
+            last_ratio = float(splits.iloc[-1])
+            splits_line = f"آخر تقسيم سهم: {last_date} (النسبة: {last_ratio:g}:1)"
+    except Exception:
+        pass
+
     return {
-        "news": "لا توجد أخبار عاجلة حالياً.",
-        "short_line": "",
-        "splits_line": "",
-        "sec_summary": "لا توجد إفصاحات حديثة.",
+        "news": news_text,
+        "short_line": short_line,
+        "splits_line": splits_line,
+        "sec_summary": sec_summary,
     }
