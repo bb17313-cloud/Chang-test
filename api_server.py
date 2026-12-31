@@ -121,6 +121,16 @@ def _to_float_sa(val):
         return None
 
 
+def _filter_sa_high(stocks):
+    """فلترة جميع الأسهم السعودية المرتفعة بنسبة 0.5% فأكثر بدون التقيد بعدد."""
+    filtered = []
+    for s in stocks:
+        pct = _to_float_sa(s.get("change"))
+        if pct is not None and pct >= 0.5:
+            filtered.append(s)
+    return filtered
+
+
 def _sahmk_get_json(path: str):
     api_key = (os.environ.get("SAHMK_API_KEY") or "").strip()
     if not api_key:
@@ -141,14 +151,17 @@ def _sahmk_get_json(path: str):
 
 
 def _fetch_sahmk_list(signal: str, limit: int = 12):
-    """جلب SA HIGH (الأكثر ارتفاعاً) أو SA LOW (الأكثر انخفاضاً) من sahmk.sa مع كاش 15 دقيقة."""
+    """جلب SA HIGH (+0.5% فأكثر بدون التقيد بعدد) أو SA LOW من sahmk.sa مع كاش 15 دقيقة."""
     now = time.time()
+    is_high = signal == "sa_high"
     cached = _sahmk_list_cache.get(signal)
     if cached and (now - cached["ts"]) < SAHMK_CACHE_TTL:
+        if is_high:
+            return _filter_sa_high(cached["stocks"]), "Sahmk (Cache)"
         return cached["stocks"][:limit], "Sahmk (Cache)"
 
-    is_high = signal == "sa_high"
-    endpoint = f"/market/gainers/?limit={max(limit, 12)}" if is_high else f"/market/losers/?limit={max(limit, 12)}"
+    req_limit = max(limit, 200) if is_high else max(limit, 12)
+    endpoint = f"/market/gainers/?limit={req_limit}" if is_high else f"/market/losers/?limit={req_limit}"
     pref_key = "gainers" if is_high else "losers"
 
     data = _sahmk_get_json(endpoint)
@@ -181,9 +194,13 @@ def _fetch_sahmk_list(signal: str, limit: int = 12):
     if stocks:
         stocks.sort(key=lambda x: _to_float_sa(x["change"]) or 0, reverse=is_high)
         _sahmk_list_cache[signal] = {"ts": now, "stocks": stocks}
+        if is_high:
+            return _filter_sa_high(stocks), "Sahmk.sa"
         return stocks[:limit], "Sahmk.sa"
 
     if cached:
+        if is_high:
+            return _filter_sa_high(cached["stocks"]), "Sahmk (Stale Cache)"
         return cached["stocks"][:limit], "Sahmk (Stale Cache)"
     return [], "Sahmk (No Data)"
 
