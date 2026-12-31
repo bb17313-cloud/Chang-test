@@ -99,28 +99,29 @@ def _fetch_tv_session_scanner(session: str = "pre_market", limit: int = 40):
         sort_col = "premarket_change"
         price_col = "premarket_close"
         vol_col = "premarket_volume"
-        label = "TradingView Pre-Market"
+        label = "TV Pre-Market"
     elif session == "post_market":
         sort_col = "postmarket_change"
         price_col = "postmarket_close"
         vol_col = "postmarket_volume"
-        label = "TradingView Post-Market"
+        label = "TV Post-Market"
     else:
         sort_col = "change"
         price_col = "close"
         vol_col = "volume"
-        label = "TradingView Main Market"
+        label = "TV Main Market"
 
     payload = {
+        "markets": ["america"],
         "filter": [
             {"left": "type", "operation": "in_range", "right": ["stock", "dr"]},
             {"left": "exchange", "operation": "in_range", "right": ["NASDAQ", "NYSE", "AMEX"]},
-            {"left": sort_col, "operation": "greater", "right": 0.5},  # ارتفاع فقط بدون انخفاض
+            {"left": sort_col, "operation": "greater", "right": 0.5},
             {"left": vol_col, "operation": "greater", "right": 10000},
         ],
         "options": {"lang": "en"},
         "symbols": {"query": {"types": []}, "tickers": []},
-        "columns": ["name", price_col, sort_col, vol_col],
+        "columns": ["name", price_col, sort_col, vol_col, "exchange"],
         "sort": {"sortBy": sort_col, "sortOrder": "desc"},
         "range": [0, limit],
     }
@@ -131,12 +132,14 @@ def _fetch_tv_session_scanner(session: str = "pre_market", limit: int = 40):
             "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
         ),
         "Content-Type": "application/json",
+        "Origin": "https://www.tradingview.com",
+        "Referer": "https://www.tradingview.com/",
     }
 
     try:
-        resp = requests.post(url, json=payload, headers=headers, timeout=10)
+        resp = requests.post(url, json=payload, headers=headers, timeout=12)
         if resp.status_code != 200:
-            return [], ""
+            return [], f"TV HTTP {resp.status_code}"
         rows = resp.json().get("data", [])
         stocks = []
         for row in rows:
@@ -157,9 +160,9 @@ def _fetch_tv_session_scanner(session: str = "pre_market", limit: int = 40):
             })
         if stocks:
             return stocks[:40], label
-    except Exception:
-        pass
-    return [], ""
+    except Exception as e:
+        return [], f"TV Error: {e}"
+    return [], "TV Empty"
 
 
 def _fetch_yahoo_us_scanner(signal: str = "ta_topgainers", limit: int = 40):
