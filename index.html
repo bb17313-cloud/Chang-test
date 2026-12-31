@@ -47,7 +47,6 @@
     .badge.ok { color: #22c55e; border: 1px solid #166534; background: rgba(34, 197, 94, 0.12); }
     .badge.wait { color: #fbbf24; border: 1px solid #92400e; background: rgba(251, 191, 36, 0.1); }
 
-    /* السعر الحالي: خلفية بيضاء صريحة والرقم يتبدل أخضر / أحمر */
     #livePrice {
       background: #ffffff !important;
       color: #111827;
@@ -62,7 +61,6 @@
     #livePrice.up { color: #16a34a; }
     #livePrice.down { color: #dc2626; }
 
-    /* شريط Triple Power (شهري / أسبوعي / يومي) أسفل RSI */
     .tp-row {
       display: flex; gap: 6px; flex-wrap: wrap; align-items: center;
       width: 100%; margin-top: 2px;
@@ -76,7 +74,6 @@
     .tp-pill.neg { border-color: #991b1b; background: rgba(239, 68, 68, 0.12); color: #fca5a5; }
     .tp-pill.na  { border-color: #374151; color: #9ca3af; }
 
-    /* ارتفاع متوازن للشارت بدون فراغ أسود زائد */
     #chart {
       width: 100%;
       height: clamp(320px, 50vh, 450px);
@@ -86,7 +83,6 @@
       position: relative;
     }
 
-    /* طبقة الـ Cloud المظللة بين EMA8 و EMA21 */
     #cloudCanvas {
       position: absolute;
       top: 0;
@@ -157,7 +153,6 @@
             <button onclick="changeTF('1wk', this)">أسبوعي</button>
           </div>
         </div>
-        <!-- شارات Triple Power (شهري / أسبوعي / يومي) مباشرة أسفل RSI -->
         <div class="tp-row" id="tpRow">
           <span id="tpM" class="tp-pill na">شهري: --</span>
           <span id="tpW" class="tp-pill na">أسبوعي: --</span>
@@ -183,6 +178,13 @@
 </div>
 
 <script>
+  // =========================================================
+  // إعداد شكل الشارات:
+  // true  = التصميم الجديد (نصوص نظيفة على يسار الشارت، محور السعر الأيمن للسعر الحالي فقط)
+  // false = التصميم السابق (شارات مربعة ملونة على يمين الشارت فوق محور السعر)
+  // =========================================================
+  const USE_LEFT_LABELS = true;
+
   let currentTicker = "NVDA";
   let currentTF = "15m";
   let liveTimer = null;
@@ -197,7 +199,6 @@
   let vwapSeries = null;
   let activePriceLines = [];
 
-  // متغيرات رسم سحابة المتوسطات (Cloud: EMA8 / EMA21)
   let cloudCanvas = null;
   let cloudCtx = null;
   let lastEma8Data = [];
@@ -280,7 +281,6 @@
       crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
     });
 
-    // إضافة طبقة Canvas للـ Cloud فوق خلفية الشارت
     cloudCanvas = document.createElement("canvas");
     cloudCanvas.id = "cloudCanvas";
     cloudCanvas.width = container.clientWidth;
@@ -294,9 +294,10 @@
       borderVisible: false,
       wickUpColor: "#22c55e",
       wickDownColor: "#ef4444",
+      lastValueVisible: true,
+      priceLineVisible: true,
     });
 
-    // خطوط حدود السحابة (EMA8 و EMA21)
     ema8Series = chart.addLineSeries({
       color: "rgba(34, 197, 94, 0.75)", lineWidth: 1, priceLineVisible: false, lastValueVisible: false
     });
@@ -304,22 +305,24 @@
       color: "rgba(239, 68, 68, 0.75)", lineWidth: 1, priceLineVisible: false, lastValueVisible: false
     });
 
-    // إخفاء الخطوط من وسط الشارت والاكتفاء بالرقم الظاهر على المحور الجانبي
     ema50Series = chart.addLineSeries({
-      color: "#3b82f6", lineWidth: 1.5, lineVisible: false, priceLineVisible: false, lastValueVisible: true, title: "50"
+      color: "#3b82f6", lineWidth: 1.5, lineVisible: false, priceLineVisible: false,
+      lastValueVisible: !USE_LEFT_LABELS, title: "50"
     });
     ema100Series = chart.addLineSeries({
-      color: "#f59e0b", lineWidth: 1.5, lineVisible: false, priceLineVisible: false, lastValueVisible: true, title: "100"
+      color: "#f59e0b", lineWidth: 1.5, lineVisible: false, priceLineVisible: false,
+      lastValueVisible: !USE_LEFT_LABELS, title: "100"
     });
     ema200Series = chart.addLineSeries({
-      color: "#a855f7", lineWidth: 1.6, lineVisible: false, priceLineVisible: false, lastValueVisible: true, title: "200"
+      color: "#a855f7", lineWidth: 1.6, lineVisible: false, priceLineVisible: false,
+      lastValueVisible: !USE_LEFT_LABELS, title: "200"
     });
     vwapSeries = chart.addLineSeries({
       color: "#38bdf8", lineWidth: 1.5, lineStyle: LightweightCharts.LineStyle.Dashed,
-      lineVisible: false, priceLineVisible: false, lastValueVisible: true, title: "VWAP"
+      lineVisible: false, priceLineVisible: false,
+      lastValueVisible: !USE_LEFT_LABELS, title: "VWAP"
     });
 
-    // إعادة رسم السحابة تلقائياً عند التحريك أو التكبير أو التصغير
     chart.timeScale().subscribeVisibleTimeRangeChange(() => drawCloud());
     chart.timeScale().subscribeVisibleLogicalRangeChange(() => drawCloud());
   }
@@ -332,9 +335,18 @@
     activePriceLines = [];
   }
 
-  function addPriceLine(opts) {
-    if (!candleSeries) return;
-    const ln = candleSeries.createPriceLine(opts);
+  function addLevelLine(price, titleText, color, lineStyle = 0, lineWidth = 1) {
+    if (!candleSeries || price === null || price === undefined || isNaN(price)) return;
+    const p = Number(price);
+    const formattedPrice = p.toFixed(2);
+    const ln = candleSeries.createPriceLine({
+      price: p,
+      color: color,
+      lineWidth: lineWidth,
+      lineStyle: lineStyle,
+      axisLabelVisible: !USE_LEFT_LABELS,
+      title: USE_LEFT_LABELS ? `${titleText} ${formattedPrice}` : titleText,
+    });
     activePriceLines.push(ln);
   }
 
@@ -467,6 +479,7 @@
 
     const lastE50 = ema50.length ? ema50[ema50.length - 1].value : null;
     const lastE100 = ema100.length ? ema100[ema100.length - 1].value : null;
+    const lastE200 = ema200.length ? ema200[ema200.length - 1].value : null;
     const lastVwap = vwap.length ? vwap[vwap.length - 1].value : null;
 
     const { styled, lastIsBlack } = styleBlackLiquidityCandles(candles);
@@ -477,7 +490,6 @@
     const hasStruct = swingLow < lastClose * 0.985;
     const finalStop = hasStruct ? Number((swingLow * 0.995).toFixed(2)) : Number((lastClose - atr * 1.5).toFixed(2));
 
-    // الوقف المتحرك السريع: 3 شموع على فاصل الدقيقة (1m) و 6 شموع لباقي الفريمات
     const trailBars = currentTF === "1m" ? 3 : 6;
     const recentTrail = candles.slice(-trailBars);
     const liveStop = Number((Math.min(...recentTrail.map(c => c.low)) - atr * 0.25).toFixed(2));
@@ -490,28 +502,31 @@
 
     clearPriceLines();
 
-    (data.resistances || []).forEach((r, i) => {
-      addPriceLine({ price: r, color: "#ef4444", lineWidth: 1, lineStyle: 2, title: `R${i + 1}` });
-    });
-    (data.supports || []).forEach((s, i) => {
-      addPriceLine({ price: s, color: "#22c55e", lineWidth: 1, lineStyle: 2, title: `S${i + 1}` });
-    });
-
-    addPriceLine({ price: finalStop, color: "#dc2626", lineWidth: 2, lineStyle: 0, title: "وقف أساسي" });
-    addPriceLine({ price: liveStop, color: "#ff6d00", lineWidth: 2, lineStyle: 1, title: "وقف متحرك" });
-
+    // المقاومات والأهداف (أخضر)
     [tp1, tp2, tp3].forEach((lvl, idx) => {
       const broken = lastClose > lvl;
-      addPriceLine({
-        price: lvl,
-        color: broken ? "#089981" : "#22c55e",
-        lineWidth: 1,
-        lineStyle: idx === 2 ? 3 : 2,
-        title: broken ? `دعم ${idx + 1}` : `TP${idx + 1}`,
-      });
+      addLevelLine(lvl, broken ? `دعم ${idx + 1}` : `TP${idx + 1}`, broken ? "#089981" : "#22c55e", idx === 2 ? 3 : 2, 1);
+    });
+    (data.resistances || []).forEach((r, i) => {
+      addLevelLine(r, `R${i + 1}`, "#4ade80", 2, 1);
     });
 
-    // حساب كونفلونس الدخول (يشمل الشهري/الأسبوعي/اليومي)
+    // المتوسطات و VWAP على اليسار عند تفعيل التصميم الجديد
+    if (USE_LEFT_LABELS) {
+      if (lastVwap !== null) addLevelLine(lastVwap, "VWAP", "#3b82f6", 0, 1);
+      if (lastE50  !== null) addLevelLine(lastE50,  "MA 50", "#818cf8", 3, 1);
+      if (lastE100 !== null) addLevelLine(lastE100, "MA 100", "#a855f7", 3, 1);
+      if (lastE200 !== null) addLevelLine(lastE200, "MA 200", "#c084fc", 3, 1);
+    }
+
+    // الدعوم والوقف (أحمر وبرتقالي)
+    (data.supports || []).forEach((s, i) => {
+      addLevelLine(s, `S${i + 1}`, "#ef4444", 2, 1);
+    });
+    addLevelLine(liveStop, "وقف متحرك", "#f97316", 1, 2);
+    addLevelLine(finalStop, "وقف أساسي", "#dc2626", 0, 2);
+
+    // حساب كونفلونس الدخول
     let score = 0;
     if (data.triple_power && data.triple_power.m && data.triple_power.m.pos) score += 2;
     if (data.triple_power && data.triple_power.w && data.triple_power.w.pos) score += 2;
@@ -531,8 +546,6 @@
     }
 
     updateTriplePowerUI(data.triple_power);
-
-    // رسم السحابة بعد تحديث البيانات
     requestAnimationFrame(() => drawCloud());
   }
 
