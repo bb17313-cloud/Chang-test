@@ -1,5 +1,9 @@
+import os
 import re
+import json
 import time
+import urllib.request
+import urllib.error
 import numpy as np
 import requests
 import yfinance as yf
@@ -97,6 +101,96 @@ def _safe_float(val, default=0.0, ndigits=4):
         return default
 
 
+# =========================================================
+# جلب قوائم السوق السعودي (SA HIGH / SA LOW) من sahmk.sa
+# =========================================================
+SAHMK_API_BASES = (
+    "https://api.sahmk.sa/api/v1",
+    "https://app.sahmk.sa/api/v1",
+)
+SAHMK_CACHE_TTL = 900  # 15 دقيقة
+_sahmk_list_cache = {}
+
+
+def _to_float_sa(val):
+    if val is None:
+        return None
+    try:
+        return float(str(val).replace(",", "").replace("%", "").strip())
+    except Exception:
+        return None
+
+
+def _sahmk_get_json(path: str):
+    api_key = (os.environ.get("SAHMK_API_KEY") or "").strip()
+    if not api_key:
+        return None
+    headers = {
+        "X-API-Key": api_key,
+        "User-Agent": "Mozilla/5.0 (compatible; TadawulMonitor/1.0)",
+    }
+    for base in SAHMK_API_BASES:
+        url = f"{base}{path}"
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            continue
+    return None
+
+
+def _fetch_sahmk_list(signal: str, limit: int = 12):
+    """جلب SA HIGH (الأكثر ارتفاعاً) أو SA LOW (الأكثر انخفاضاً) من sahmk.sa مع كاش 15 دقيقة."""
+    now = time.time()
+    cached = _sahmk_list_cache.get(signal)
+    if cached and (now - cached["ts"]) < SAHMK_CACHE_TTL:
+        return cached["stocks"][:limit], "Sahmk (Cache)"
+
+    is_high = signal == "sa_high"
+    endpoint = f"/market/gainers/?limit={max(limit, 12)}" if is_high else f"/market/losers/?limit={max(limit, 12)}"
+    pref_key = "gainers" if is_high else "losers"
+
+    data = _sahmk_get_json(endpoint)
+    rows = []
+    if isinstance(data, list):
+        rows = data
+    elif isinstance(data, dict):
+        for k in (pref_key, "results", "data", "stocks", "items"):
+            if isinstance(data.get(k), list):
+                rows = data[k]
+                break
+
+    stocks = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        sym = str(row.get("symbol") or row.get("ticker") or "").strip()
+        if not sym:
+            continue
+        price = _to_float_sa(row.get("price") or row.get("last_price") or row.get("close")) or 0.0
+        pct = _to_float_sa(row.get("change_percent") or row.get("pct_change") or row.get("percent_change") or row.get("change_pct"))
+        vol = _to_float_sa(row.get("volume") or row.get("avg_volume") or row.get("total_volume"))
+        stocks.append({
+            "ticker": sym,
+            "price": round(price, 2),
+            "change": f"{pct:+.2f}%" if pct is not None else "",
+            "volume": f"{int(vol):,}" if vol is not None else "-",
+        })
+
+    if stocks:
+        stocks.sort(key=lambda x: _to_float_sa(x["change"]) or 0, reverse=is_high)
+        _sahmk_list_cache[signal] = {"ts": now, "stocks": stocks}
+        return stocks[:limit], "Sahmk.sa"
+
+    if cached:
+        return cached["stocks"][:limit], "Sahmk (Stale Cache)"
+    return [], "Sahmk (No Data)"
+
+
+# =========================================================
+# جلب مباشر واحتياطي من Finviz للأسهم الأمريكية
+# =========================================================
 def _fetch_finviz_direct(signal: str = "ta_topgainers", limit: int = 12):
     """جلب مباشر واحتياطي من Finviz في حال غياب دالة fetch_finviz من bot.py."""
     try:
@@ -136,6 +230,9 @@ def _fetch_finviz_direct(signal: str = "ta_topgainers", limit: int = 12):
     return [], ""
 
 
+# =========================================================
+# حساب وقف القوة الثلاثية (Triple Power)
+# =========================================================
 _tp_cache = {}
 TP_CACHE_TTL = 300
 
@@ -193,6 +290,9 @@ def compute_triple_power_stops(ticker: str, current_price: float, body_ratio: fl
     }
 
 
+# =========================================================
+# المسارات (Endpoints)
+# =========================================================
 @app.get("/")
 def serve_home():
     return FileResponse("index.html")
@@ -200,7 +300,11 @@ def serve_home():
 
 @app.get("/api/scanner")
 def api_scanner(signal: str = "ta_topgainers", limit: int = 12):
-    """جلب الأسهم من Finviz مع بديل مباشر وكاش عند الحظر أو غياب الدالة"""
+    """جلب الأسهم من sahmk.sa للسوق السعودي، ومن Finviz للسوق الأمريكي"""
+    if signal in ("sa_high", "sa_low"):
+        stocks, source = _fetch_sahmk_list(signal, limit=limit)
+        return {"signal": signal, "source": source, "stocks": stocks or []}
+
     stocks, source = [], ""
     if _bot_fetch_finviz is not None:
         try:
