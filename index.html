@@ -108,6 +108,8 @@
     @media (max-width: 768px) {
       .layout { grid-template-columns: 1fr; }
       aside { border-left: none; border-bottom: 1px solid #1f2937; }
+      .sig-tabs { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+      .sig-tabs button { flex: 0 0 auto; white-space: nowrap; padding: 6px 12px; }
       .stock-list { display: flex; gap: 6px; overflow-x: auto; max-height: none; padding-bottom: 8px; }
       .stock-item { min-width: 120px; margin-bottom: 0; }
       #chart { height: clamp(290px, 44vh, 380px); }
@@ -200,6 +202,15 @@
   let cloudCtx = null;
   let lastEma8Data = [];
   let lastEma21Data = [];
+
+  function isSaudiTicker(t) {
+    return /^\d{4}(\.SR)?$/i.test(String(t || "").trim());
+  }
+
+  function fmtPrice(p, t) {
+    const val = Number(p).toFixed(2);
+    return isSaudiTicker(t) ? `${val} ر.س` : `$${val}`;
+  }
 
   function drawCloud() {
     if (!chart || !candleSeries || !cloudCanvas || !cloudCtx) return;
@@ -336,7 +347,7 @@
       else if (p < lastSeenPrice) el.className = "badge down";
     }
     lastSeenPrice = p;
-    el.innerText = `$${p.toFixed(2)} ${tag ? '[' + tag + ']' : ''}`;
+    el.innerText = `${fmtPrice(p, currentTicker)} ${tag ? '[' + tag + ']' : ''}`;
   }
 
   function updateTriplePowerUI(tp) {
@@ -353,10 +364,10 @@
         el.innerText = `${label}: --`;
       } else if (item.pos) {
         el.className = "tp-pill pos";
-        el.innerText = `${label}: $${Number(item.price).toFixed(2)} ✅`;
+        el.innerText = `${label}: ${fmtPrice(item.price, currentTicker)} ✅`;
       } else {
         el.className = "tp-pill neg";
-        el.innerText = `${label}: $${Number(item.price).toFixed(2)} ❌`;
+        el.innerText = `${label}: ${fmtPrice(item.price, currentTicker)} ❌`;
       }
     });
   }
@@ -541,7 +552,8 @@
     const listEl = document.getElementById("stockList");
     listEl.innerHTML = "جاري المسح...";
     try {
-      const res = await fetch(`/api/scanner?signal=${signal}`);
+      const limitParam = signal === "sa_high" ? "&limit=200" : "";
+      const res = await fetch(`/api/scanner?signal=${signal}${limitParam}`);
       const data = await res.json();
       listEl.innerHTML = "";
       if (!data.stocks || !data.stocks.length) {
@@ -556,7 +568,7 @@
         div.innerHTML = `
           <div>
             <div class="sym">${s.ticker}</div>
-            <div style="font-size:12px; color:#9ca3af;">$${Number(s.price).toFixed(2)}</div>
+            <div style="font-size:12px; color:#9ca3af;">${fmtPrice(s.price, s.ticker)}</div>
           </div>
           <div class="chg ${isNeg ? 'neg' : ''}">${s.change}</div>
         `;
