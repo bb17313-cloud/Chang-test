@@ -143,9 +143,9 @@
 <div class="layout">
   <aside>
     <div class="sig-tabs">
-      <button class="active" onclick="loadScanner('ta_topgainers', this)">الأعلى ارتفاعاً</button>
-      <button onclick="loadScanner('ta_newhigh', this)">قمم جديدة</button>
-      <button onclick="loadScanner('ta_mostactive', this)">الأكثر نشاطاً</button>
+      <button class="active" onclick="loadScanner('pre_market', this)">Pre Market</button>
+      <button onclick="loadScanner('main_market', this)">Main Market</button>
+      <button onclick="loadScanner('post_market', this)">Post Market</button>
       <button onclick="loadScanner('sa_high', this)">SA HIGH</button>
       <button onclick="loadScanner('sa_low', this)">SA LOW</button>
     </div>
@@ -570,7 +570,7 @@
     const listEl = document.getElementById("stockList");
     listEl.innerHTML = "جاري المسح...";
     try {
-      const limitParam = signal === "sa_high" ? "&limit=200" : "";
+      const limitParam = (signal === "sa_high") ? "&limit=200" : (["pre_market", "main_market", "post_market"].includes(signal) ? "&limit=40" : "");
       const res = await fetch(`/api/scanner?signal=${signal}${limitParam}`);
       const data = await res.json();
       listEl.innerHTML = "";
@@ -684,7 +684,7 @@
     }, 5000);
   }
 
-  loadScanner("ta_topgainers");
+  loadScanner("pre_market");
   selectTicker("NVDA");
 </script>
 </body>
