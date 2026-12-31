@@ -122,7 +122,7 @@ def _to_float_sa(val):
 
 
 def _filter_sa_high(stocks):
-    """فلترة جميع الأسهم السعودية المرتفعة بنسبة 0.5% فأكثر بدون التقيد بعدد."""
+    """فلترة جميع الأسهم السعودية المرتفعة بنسبة 0.5% فأكثر."""
     filtered = []
     for s in stocks:
         pct = _to_float_sa(s.get("change"))
@@ -151,7 +151,7 @@ def _sahmk_get_json(path: str):
 
 
 def _fetch_sahmk_list(signal: str, limit: int = 12):
-    """جلب SA HIGH (+0.5% فأكثر بدون التقيد بعدد) أو SA LOW من sahmk.sa مع كاش 15 دقيقة."""
+    """جلب SA HIGH (حتى 45 سهماً مفلترة +0.5% فأكثر) أو SA LOW من sahmk.sa مع كاش 15 دقيقة."""
     now = time.time()
     is_high = signal == "sa_high"
     cached = _sahmk_list_cache.get(signal)
@@ -160,11 +160,17 @@ def _fetch_sahmk_list(signal: str, limit: int = 12):
             return _filter_sa_high(cached["stocks"]), "Sahmk (Cache)"
         return cached["stocks"][:limit], "Sahmk (Cache)"
 
-    req_limit = max(limit, 200) if is_high else max(limit, 12)
+    req_limit = 45 if is_high else max(limit, 12)
     endpoint = f"/market/gainers/?limit={req_limit}" if is_high else f"/market/losers/?limit={req_limit}"
     pref_key = "gainers" if is_high else "losers"
 
     data = _sahmk_get_json(endpoint)
+    if not data and is_high:
+        data = (
+            _sahmk_get_json("/market/gainers/?limit=20")
+            or _sahmk_get_json("/market/gainers/?limit=12")
+        )
+
     rows = []
     if isinstance(data, list):
         rows = data
