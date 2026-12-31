@@ -92,7 +92,7 @@ def fetch_true_prepost_price(ticker: str):
 
 
 def _fetch_tv_session_scanner(session: str = "pre_market", limit: int = 40):
-    """جلب أول 40 سهماً مرتفعاً فقط في الجلسات الأمريكية الثلاث بدون حد أدنى للسعر."""
+    """جلب أول 40 سهماً مرتفعاً فقط من البورصات الرسمية (NASDAQ, NYSE, AMEX) بدون حد أدنى للسعر."""
     url = "https://scanner.tradingview.com/america/scan"
 
     if session == "pre_market":
@@ -114,6 +114,7 @@ def _fetch_tv_session_scanner(session: str = "pre_market", limit: int = 40):
     payload = {
         "filter": [
             {"left": "type", "operation": "in_range", "right": ["stock", "dr"]},
+            {"left": "exchange", "operation": "in_range", "right": ["NASDAQ", "NYSE", "AMEX"]},
             {"left": sort_col, "operation": "greater", "right": 0.5},  # ارتفاع فقط بدون انخفاض
             {"left": vol_col, "operation": "greater", "right": 10000},
         ],
@@ -315,7 +316,6 @@ def api_candles(ticker: str, tf: str = Query("15m")):
 
         rsi_val = calc_rsi(df["Close"])
 
-        # دعوم ومقاومات مبسطة
         recent_high = float(df["High"].tail(30).max())
         recent_low = float(df["Low"].tail(30).min())
         rng = recent_high - recent_low
