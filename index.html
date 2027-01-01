@@ -24,51 +24,102 @@
     }
     button:hover, button.active { background: #f97316; color: #fff; border-color: #f97316; }
 
+    /* زر النجمة الذهبي */
     #drawToggleBtn {
-      background: #1f2937;
-      border: 1px solid #374151;
-      font-size: 14px;
+      background: #161b26;
+      border: 1.5px solid #2b313f;
+      color: #f59e0b;
       padding: 4px 8px;
-      line-height: 1.2;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: all 0.2s ease;
+    }
+    #drawToggleBtn:hover {
+      border-color: #f59e0b;
+      background: #1e2534;
     }
     #drawToggleBtn.active {
-      background: #2563eb;
-      border-color: #3b82f6;
-      color: #fff;
+      background: rgba(245, 158, 11, 0.18);
+      border-color: #f59e0b;
+      color: #fbbf24;
     }
 
+    /* شريط الأدوات العائم الداكن القابل للسحب */
     #drawToolbar {
       display: none;
       position: fixed;
-      top: 56px;
-      left: 12px;
-      z-index: 999;
-      background: #ffffff;
-      color: #111827;
-      padding: 6px 10px;
-      border-radius: 20px;
-      box-shadow: 0 4px 18px rgba(0,0,0,0.45);
-      gap: 6px;
+      top: 110px;
+      left: 16px;
+      z-index: 9999;
+      background: #161b26;
+      border: 1px solid #2b313f;
+      padding: 5px 8px;
+      border-radius: 12px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.6);
+      gap: 4px;
       align-items: center;
-      flex-wrap: wrap;
+      user-select: none;
+      max-width: calc(100vw - 24px);
+      overflow-x: auto;
+      scrollbar-width: none;
     }
+    #drawToolbar::-webkit-scrollbar { display: none; }
+    .tv-drag-handle {
+      cursor: grab;
+      color: #6b7280;
+      padding: 4px;
+      display: flex;
+      align-items: center;
+      border-left: 1px solid #2b313f;
+      margin-left: 2px;
+      flex-shrink: 0;
+    }
+    .tv-drag-handle:active { cursor: grabbing; }
     #drawToolbar button {
-      background: #f3f4f6;
-      color: #111827;
-      border: 1px solid #d1d5db;
-      padding: 4px 8px;
-      border-radius: 8px;
-      font-size: 13px;
+      background: transparent;
+      color: #d1d5db;
+      border: none;
+      width: 32px;
+      height: 32px;
+      border-radius: 7px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+      flex-shrink: 0;
+      transition: all 0.15s ease;
+    }
+    #drawToolbar button:hover {
+      background: #252d3d;
+      color: #ffffff;
     }
     #drawToolbar button.tool-active {
-      background: #2563eb;
-      color: #ffffff;
-      border-color: #2563eb;
+      background: rgba(249, 115, 22, 0.22);
+      color: #f97316;
+    }
+    #drawToolbar button svg {
+      width: 19px;
+      height: 19px;
+      stroke: currentColor;
+      stroke-width: 1.8;
+      fill: none;
+      stroke-linecap: round;
+      stroke-linejoin: round;
     }
     #drawToolbar button.clear-btn {
+      background: rgba(239, 68, 68, 0.15);
+      color: #ef4444;
+      width: auto;
+      padding: 0 8px;
+      font-size: 11px;
+      font-weight: bold;
+      margin-right: 4px;
+    }
+    #drawToolbar button.clear-btn:hover {
       background: #ef4444;
-      color: #ffffff;
-      border-color: #dc2626;
+      color: #fff;
     }
 
     .layout { display: grid; grid-template-columns: 260px 1fr; flex: 1; min-height: 0; }
@@ -127,14 +178,33 @@
     #livePrice.up { color: #4ade80; }
     #livePrice.down { color: #f87171; }
 
+    /* شريط التأكيدات على سطر واحد متحرك أفقياً */
     .tp-row {
-      display: flex; gap: 6px; flex-wrap: wrap; align-items: center;
-      width: 100%; margin-top: 2px;
+      display: flex;
+      gap: 6px;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      align-items: center;
+      width: 100%;
+      margin-top: 2px;
+      padding-bottom: 2px;
     }
+    .tp-row::-webkit-scrollbar { display: none; }
     .tp-pill {
-      display: inline-flex; align-items: center; gap: 4px;
-      font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 6px;
-      background: #1f2937; border: 1px solid #4c1d95; color: #e9d5ff;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex: 0 0 auto;
+      white-space: nowrap;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 6px;
+      background: #1f2937;
+      border: 1px solid #4c1d95;
+      color: #e9d5ff;
     }
     .tp-pill.pos { border-color: #166534; background: rgba(34, 197, 94, 0.12); color: #86efac; }
     .tp-pill.neg { border-color: #991b1b; background: rgba(239, 68, 68, 0.12); color: #fca5a5; }
@@ -197,18 +267,61 @@
   <div class="search-box">
     <input id="tickerInput" placeholder="NVDA" />
     <button onclick="selectTicker(document.getElementById('tickerInput').value)">بحث</button>
-    <button id="drawToggleBtn" onclick="toggleDrawToolbar()" title="أدوات الرسم">⭐</button>
+    <button id="drawToggleBtn" onclick="toggleDrawToolbar()" title="أدوات الرسم">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+        <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
+      </svg>
+    </button>
   </div>
 </header>
 
 <div id="drawToolbar">
-  <button onclick="setDrawTool('hline', this)" title="خط أفقي">━</button>
-  <button onclick="setDrawTool('trend', this)" title="خط اتجاه">╱</button>
-  <button onclick="setDrawTool('channel', this)" title="قناة سعرية">⫽</button>
-  <button onclick="setDrawTool('brush', this)" title="فرشاة">🖌️</button>
-  <button onclick="setDrawTool('rect', this)" title="مستطيل">▭</button>
-  <button onclick="setDrawTool('fib', this)" title="فيبوناتشي">≡</button>
-  <button class="clear-btn" onclick="clearDrawings()" title="مسح الرسومات">مسح</button>
+  <!-- مقبض السحب لتحريك الشريط -->
+  <div class="tv-drag-handle" id="tvDragHandle" title="اسحب لتحريك الشريط">
+    <svg width="10" height="16" viewBox="0 0 10 18" fill="currentColor" stroke="none">
+      <circle cx="2" cy="3" r="1.5"/><circle cx="8" cy="3" r="1.5"/>
+      <circle cx="2" cy="9" r="1.5"/><circle cx="8" cy="9" r="1.5"/>
+      <circle cx="2" cy="15" r="1.5"/><circle cx="8" cy="15" r="1.5"/>
+    </svg>
+  </div>
+
+  <!-- 1. خط أفقي -->
+  <button onclick="setDrawTool('hline', this)" title="خط أفقي">
+    <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2"/><line x1="7" y1="12" x2="21" y2="12"/></svg>
+  </button>
+
+  <!-- 2. قناة سعرية متوازية -->
+  <button onclick="setDrawTool('channel', this)" title="قناة سعرية متوازية">
+    <svg viewBox="0 0 24 24"><line x1="5" y1="17" x2="15" y2="7"/><line x1="9" y1="21" x2="19" y2="11"/><circle cx="5" cy="17" r="1.5"/><circle cx="15" cy="7" r="1.5"/><circle cx="14" cy="16" r="1.5"/></svg>
+  </button>
+
+  <!-- 3. خط الاتجاه -->
+  <button onclick="setDrawTool('trend', this)" title="خط الاتجاه">
+    <svg viewBox="0 0 24 24"><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/><line x1="6.5" y1="17.5" x2="17.5" y2="6.5"/></svg>
+  </button>
+
+  <!-- 4. الفرشاة -->
+  <button onclick="setDrawTool('brush', this)" title="فرشاة رسم">
+    <svg viewBox="0 0 24 24"><path d="M18 3l3 3-9.5 9.5c-.8.8-2.2.8-3 0l0 0c-.8-.8-.8-2.2 0-3L18 3z"/><path d="M8.5 12.5C6 12.5 4 14.5 4 17c0 1.5-1 2.5-2 3 2.5 0 5.5-.5 7-2 1-1 1.5-2.5 1.5-3.5"/></svg>
+  </button>
+
+  <!-- 5. قياس النطاق السعري -->
+  <button onclick="setDrawTool('range', this)" title="قياس النطاق السعري">
+    <svg viewBox="0 0 24 24"><line x1="4" y1="5" x2="20" y2="5"/><line x1="4" y1="19" x2="20" y2="19"/><line x1="12" y1="5" x2="12" y2="19"/><polyline points="9,8 12,5 15,8"/></svg>
+  </button>
+
+  <!-- 6. مستطيل -->
+  <button onclick="setDrawTool('rect', this)" title="مستطيل (دعم/مقاومة)">
+    <svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14"/><circle cx="5" cy="5" r="1.5" fill="#161b26"/><circle cx="19" cy="5" r="1.5" fill="#161b26"/><circle cx="5" cy="19" r="1.5" fill="#161b26"/><circle cx="19" cy="19" r="1.5" fill="#161b26"/></svg>
+  </button>
+
+  <!-- 7. فيبوناتشي -->
+  <button onclick="setDrawTool('fib', this)" title="تصحيح فيبوناتشي">
+    <svg viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="10" x2="20" y2="10"/><line x1="4" y1="14" x2="20" y2="14"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="6" cy="18" r="1.5" fill="#161b26"/><circle cx="18" cy="6" r="1.5" fill="#161b26"/></svg>
+  </button>
+
+  <!-- مسح -->
+  <button class="clear-btn" onclick="clearDrawings()" title="مسح جميع الرسومات">مسح</button>
 </div>
 
 <div class="layout">
@@ -330,6 +443,35 @@
     userDrawings = [];
     renderDrawings();
   }
+
+  // تفعيل سحب شريط الأدوات العائم
+  (function enableToolbarDrag() {
+    const tb = document.getElementById("drawToolbar");
+    const handle = document.getElementById("tvDragHandle");
+    if (!tb || !handle) return;
+    let dragging = false, offX = 0, offY = 0;
+    const start = (e) => {
+      dragging = true;
+      const p = e.touches ? e.touches[0] : e;
+      const r = tb.getBoundingClientRect();
+      offX = p.clientX - r.left;
+      offY = p.clientY - r.top;
+    };
+    const move = (e) => {
+      if (!dragging) return;
+      e.preventDefault();
+      const p = e.touches ? e.touches[0] : e;
+      tb.style.left = (p.clientX - offX) + "px";
+      tb.style.top = (p.clientY - offY) + "px";
+    };
+    const stop = () => { dragging = false; };
+    handle.addEventListener("mousedown", start);
+    document.addEventListener("mousemove", move);
+    document.addEventListener("mouseup", stop);
+    handle.addEventListener("touchstart", start, { passive: false });
+    document.addEventListener("touchmove", move, { passive: false });
+    document.addEventListener("touchend", stop);
+  })();
 
   // تحويل موقع اللمس/الماوس إلى (وقت، سعر) مرتبط بالشموع
   function pointToTimePrice(e) {
@@ -463,6 +605,33 @@
         drawCtx.rect(a.x, a.y, b.x - a.x, b.y - a.y);
         drawCtx.fill();
         drawCtx.stroke();
+      } else if (d.type === "range") {
+        const a = timePriceToXY(d.p1);
+        const b = timePriceToXY(d.p2);
+        if (!a || !b) return;
+        const p1 = Number(d.p1.price || 0);
+        const p2 = Number(d.p2.price || 0);
+        const diff = p2 - p1;
+        const pct = p1 ? ((diff / p1) * 100) : 0;
+        const isUp = diff >= 0;
+        const color = isUp ? "#22c55e" : "#ef4444";
+
+        drawCtx.fillStyle = isUp ? "rgba(34, 197, 94, 0.14)" : "rgba(239, 68, 68, 0.14)";
+        drawCtx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y);
+        drawCtx.strokeStyle = color;
+        drawCtx.lineWidth = 1.5;
+        drawCtx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
+
+        const midX = (a.x + b.x) / 2;
+        drawCtx.beginPath();
+        drawCtx.moveTo(midX, a.y);
+        drawCtx.lineTo(midX, b.y);
+        drawCtx.stroke();
+
+        const label = `${isUp ? "+" : ""}${diff.toFixed(2)} (${isUp ? "+" : ""}${pct.toFixed(2)}%)`;
+        drawCtx.fillStyle = color;
+        drawCtx.font = "bold 11px sans-serif";
+        drawCtx.fillText(label, midX + 6, (a.y + b.y) / 2);
       } else if (d.type === "brush" && d.points.length > 1) {
         drawCtx.strokeStyle = "#facc15";
         const first = timePriceToXY(d.points[0]);
@@ -972,7 +1141,6 @@
       const data = await res.json();
       if (requestedTicker !== currentTicker) return;
 
-      // عرض الخبر كرابط قابل للفتح إذا توفر news_url
       const newsBox = document.getElementById("newsBox");
       if (data.news_url) {
         newsBox.innerHTML = `<a href="${data.news_url}" target="_blank" rel="noopener" style="color:#60a5fa; text-decoration:underline;">${data.news} ↗</a>`;
@@ -984,7 +1152,6 @@
         document.getElementById("extraBox").innerHTML = `${data.short_line || ""}<br>${(data.splits_line || "").replace(/\n/g, "<br>")}`;
       }
 
-      // عرض إفصاحات SEC كروابط قابلة للفتح إذا توفرت sec_items
       const secBox = document.getElementById("secBox");
       if (Array.isArray(data.sec_items) && data.sec_items.length) {
         secBox.innerHTML = data.sec_items.map(it =>
