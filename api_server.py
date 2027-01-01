@@ -20,17 +20,18 @@ app.add_middleware(
 )
 
 FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY", "").strip()
+DEEPL_API_KEY = os.getenv("DEEPL_API_KEY", "").strip()
 
-# إعدادات الفريمات الزمنية (يشمل 1m, 5m, 15m, 1h, 2h, 1d, 1wk, 1mo)
+# إعدادات الفريمات الزمنية (250 شمعة لضمان ظهور متوسط 200)
 TF_CONFIG = {
-    "1m":  {"period": "1d",  "interval": "1m",  "bars": 120, "resample": None},
-    "5m":  {"period": "5d",  "interval": "5m",  "bars": 120, "resample": None},
-    "15m": {"period": "5d",  "interval": "15m", "bars": 120, "resample": None},
-    "1h":  {"period": "1mo", "interval": "60m", "bars": 120, "resample": None},
-    "2h":  {"period": "1mo", "interval": "60m", "bars": 120, "resample": "2h"},
-    "1d":  {"period": "1y",  "interval": "1d",  "bars": 120, "resample": None},
-    "1wk": {"period": "2y",  "interval": "1wk", "bars": 120, "resample": None},
-    "1mo": {"period": "max", "interval": "1mo", "bars": 120, "resample": None},
+    "1m":  {"period": "2d",  "interval": "1m",  "bars": 250, "resample": None},
+    "5m":  {"period": "5d",  "interval": "5m",  "bars": 250, "resample": None},
+    "15m": {"period": "1mo", "interval": "15m", "bars": 250, "resample": None},
+    "1h":  {"period": "3mo", "interval": "60m", "bars": 250, "resample": None},
+    "2h":  {"period": "3mo", "interval": "60m", "bars": 250, "resample": "2h"},
+    "1d":  {"period": "2y",  "interval": "1d",  "bars": 250, "resample": None},
+    "1wk": {"period": "5y",  "interval": "1wk", "bars": 250, "resample": None},
+    "1mo": {"period": "max", "interval": "1mo", "bars": 250, "resample": None},
 }
 
 TF_ALIAS = {
@@ -66,25 +67,58 @@ def _safe_float(val, default=0.0, ndigits=2):
 
 
 def translate_to_ar(text: str) -> str:
-    """ترجمة النص تلقائياً إلى العربية عبر Google Translate API المجانية."""
+    """ترجمة النص تلقائياً إلى العربية (DeepL API أولاً، ثم Google، ثم MyMemory)."""
     text = str(text or "").strip()
     if not text:
         return text
+
+    # المحاولة 1: DeepL API (مضمون ولا يُحظر على Render)
+    if DEEPL_API_KEY:
+        try:
+            url = (
+                "https://api-free.deepl.com/v2/translate"
+                if DEEPL_API_KEY.endswith(":fx")
+                else "https://api.deepl.com/v2/translate"
+            )
+            headers = {"Authorization": f"DeepL-Auth-Key {DEEPL_API_KEY}"}
+            payload = {"text": [text], "target_lang": "AR"}
+            r = requests.post(url, headers=headers, data=payload, timeout=6)
+            if r.status_code == 200:
+                translations = r.json().get("translations") or []
+                if translations and translations[0].get("text"):
+                    return translations[0]["text"].strip()
+        except Exception:
+            pass
+
+    # المحاولة 2: Google Translate
     try:
         q = urllib.parse.quote(text)
         url = (
             "https://translate.googleapis.com/translate_a/single"
             f"?client=gtx&sl=auto&tl=ar&dt=t&q={q}"
         )
-        r = requests.get(url, timeout=6)
+        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=6)
         if r.status_code == 200:
             data = r.json()
             if isinstance(data, list) and data and isinstance(data[0], list):
                 translated = "".join(part[0] for part in data[0] if part and part[0])
-                if translated.strip():
+                if translated.strip() and translated.strip() != text:
                     return translated.strip()
     except Exception:
         pass
+
+    # المحاولة 3: MyMemory API
+    try:
+        q = urllib.parse.quote(text[:450])
+        url = f"https://api.mymemory.translated.net/get?q={q}&langpair=en|ar"
+        r = requests.get(url, timeout=6)
+        if r.status_code == 200:
+            translated = (r.json().get("responseData") or {}).get("translatedText", "")
+            if translated and translated.strip():
+                return translated.strip()
+    except Exception:
+        pass
+
     return text
 
 
@@ -104,14 +138,14 @@ def calc_rsi(series: pd.Series, period: int = 14) -> float:
 
 
 def fetch_true_prepost_price(ticker: str):
-    """جلب السعر الحقيقي اللحظي لجلسات Pre/Post/Regular من yfinance بدون خلط إغلاق الأمس."""
+    """جلب السعر الحقيقي اللحظي من yfinance."""
     try:
         df = yf.download(ticker, period="1d", interval="1m", prepost=True, progress=False)
         if df is not None and not df.empty:
             if isinstance(df.columns, pd.MultiIndex):
                 df.columns = df.columns.get_level_values(0)
             last_close = float(df["Close"].dropna().iloc[-1])
-            return round(last_close, 2), "PRE/POST"
+            return round(last_close, 2), "LIVE"
     except Exception:
         pass
     return None, ""
@@ -321,7 +355,7 @@ def api_candles(ticker: str, tf: str = Query("15m")):
 
         df = df.tail(cfg["bars"])
 
-        live_p, live_tag = None, ("SAHMK" if is_saudi else ("PRE/POST" if use_prepost else "LIVE"))
+        live_p, live_tag = None, ("SAHMK" if is_saudi else "LIVE")
         if not is_saudi and use_prepost:
             lp, lt = fetch_true_prepost_price(t)
             if lp is not None:
@@ -373,14 +407,16 @@ def api_stock_details(ticker: str):
     t = normalize_ticker(raw_t)
 
     news_text = "لا توجد أخبار عاجلة حالياً."
+    news_url = ""
     short_line = ""
     splits_line = ""
     sec_summary = "لا توجد إفصاحات حديثة."
+    sec_items = []
 
     # 1. جلب البيانات من Finnhub للسوق الأمريكي إذا كان المفتاح موجوداً
     if not is_saudi and FINNHUB_API_KEY:
         try:
-            # أ) آخر خبر من Finnhub + ترجمة تلقائية للعربية
+            # أ) آخر خبر من Finnhub + رابط + ترجمة تلقائية للعربية
             today = time.strftime("%Y-%m-%d")
             week_ago = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 7 * 86400))
             n_url = (
@@ -394,6 +430,7 @@ def api_stock_details(ticker: str):
                     top = items[0]
                     headline = str(top.get("headline") or "").strip()
                     source = str(top.get("source") or "").strip()
+                    news_url = str(top.get("url") or "").strip()
                     if headline:
                         headline_ar = translate_to_ar(headline)
                         news_text = f"{headline_ar} ({source})" if source else headline_ar
@@ -420,7 +457,7 @@ def api_stock_details(ticker: str):
                             f"شراء {sb + b} | احتفاظ {h} | بيع {s + ss}"
                         )
 
-            # ج) إفصاحات SEC من Finnhub
+            # ج) إفصاحات SEC من Finnhub مع رابط مباشر مضمون
             f_url = (
                 f"https://finnhub.io/api/v1/stock/filings"
                 f"?symbol={raw_t}&token={FINNHUB_API_KEY}"
@@ -430,10 +467,15 @@ def api_stock_details(ticker: str):
                 filings = fr.json() or []
                 lines = []
                 for f_item in filings[:3]:
-                    form = f_item.get("form", "")
+                    form = str(f_item.get("form", "")).strip()
                     dt = str(f_item.get("filedDate", ""))[:10]
+                    link = str(f_item.get("filingUrl") or f_item.get("reportUrl") or "").strip()
+                    if not link and form:
+                        link = f"https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK={raw_t}&type={urllib.parse.quote(form)}&count=10"
                     if form:
-                        lines.append(f"• نموذج {form} بتاريخ {dt}")
+                        label = f"نموذج {form} بتاريخ {dt}"
+                        lines.append(f"• {label}")
+                        sec_items.append({"label": label, "url": link})
                 if lines:
                     sec_summary = "\n".join(lines)
         except Exception:
@@ -453,6 +495,11 @@ def api_stock_details(ticker: str):
                 publisher = (
                     top.get("publisher")
                     or (content.get("provider") or {}).get("displayName")
+                    or ""
+                )
+                news_url = (
+                    top.get("link")
+                    or (content.get("canonicalUrl") or {}).get("url")
                     or ""
                 )
                 if title:
@@ -478,7 +525,9 @@ def api_stock_details(ticker: str):
 
     return {
         "news": news_text,
+        "news_url": news_url,
         "short_line": short_line,
         "splits_line": splits_line,
         "sec_summary": sec_summary,
+        "sec_items": sec_items,
     }
