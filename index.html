@@ -331,10 +331,26 @@
     renderDrawings();
   }
 
-  function getPointerPos(e) {
+  // تحويل موقع اللمس/الماوس إلى (وقت، سعر) مرتبط بالشموع
+  function pointToTimePrice(e) {
     const rect = drawCanvas.getBoundingClientRect();
     const src = (e.touches && e.touches[0]) ? e.touches[0] : (e.changedTouches && e.changedTouches[0]) ? e.changedTouches[0] : e;
-    return { x: src.clientX - rect.left, y: src.clientY - rect.top };
+    const x = src.clientX - rect.left;
+    const y = src.clientY - rect.top;
+    const time = chart.timeScale().coordinateToTime(x);
+    const price = candleSeries.coordinateToPrice(y);
+    return { x, y, time, price };
+  }
+
+  // تحويل (وقت، سعر) المحفوظ إلى موقع حالي على الشاشة
+  function timePriceToXY(pt) {
+    if (!pt) return null;
+    if (pt.time !== undefined && pt.time !== null && pt.price !== undefined && pt.price !== null) {
+      const x = chart.timeScale().timeToCoordinate(pt.time);
+      const y = candleSeries.priceToCoordinate(pt.price);
+      if (x !== null && y !== null) return { x, y };
+    }
+    return (pt.x !== undefined && pt.y !== undefined) ? { x: pt.x, y: pt.y } : null;
   }
 
   function bindDrawEvents() {
@@ -342,11 +358,11 @@
     const onDown = (e) => {
       if (!activeDrawTool) return;
       e.preventDefault();
-      const pt = getPointerPos(e);
+      const pt = pointToTimePrice(e);
       isDrawing = true;
       tempStart = pt;
       if (activeDrawTool === "hline") {
-        userDrawings.push({ type: "hline", y: pt.y });
+        userDrawings.push({ type: "hline", price: pt.price, y: pt.y });
         isDrawing = false;
         renderDrawings();
       } else if (activeDrawTool === "brush") {
@@ -356,7 +372,7 @@
     const onMove = (e) => {
       if (!isDrawing || !activeDrawTool) return;
       e.preventDefault();
-      const pt = getPointerPos(e);
+      const pt = pointToTimePrice(e);
       if (activeDrawTool === "brush") {
         currentBrushPath.push(pt);
         renderDrawings({ type: "brush", points: currentBrushPath });
@@ -366,7 +382,7 @@
     };
     const onUp = (e) => {
       if (!isDrawing || !activeDrawTool) return;
-      const pt = getPointerPos(e);
+      const pt = pointToTimePrice(e);
       isDrawing = false;
       if (activeDrawTool === "brush" && currentBrushPath.length > 1) {
         userDrawings.push({ type: "brush", points: currentBrushPath.slice() });
@@ -387,7 +403,7 @@
   }
 
   function renderDrawings(preview = null) {
-    if (!drawCanvas || !drawCtx) return;
+    if (!drawCanvas || !drawCtx || !chart || !candleSeries) return;
     const container = document.getElementById("chart");
     if (drawCanvas.width !== container.clientWidth || drawCanvas.height !== container.clientHeight) {
       drawCanvas.width = container.clientWidth;
@@ -395,53 +411,91 @@
     }
     drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
 
+    const fibColors = {
+      0: "#94a3b8",
+      0.236: "#ef4444",
+      0.382: "#f97316",
+      0.5: "#22c55e",
+      0.618: "#f59e0b",
+      0.786: "#38bdf8",
+      1: "#94a3b8",
+    };
+
     const list = preview ? userDrawings.concat([preview]) : userDrawings;
     list.forEach(d => {
       drawCtx.strokeStyle = "#38bdf8";
       drawCtx.lineWidth = 2;
       drawCtx.beginPath();
+
       if (d.type === "hline") {
-        drawCtx.moveTo(0, d.y);
-        drawCtx.lineTo(drawCanvas.width, d.y);
+        const y = (d.price !== undefined && d.price !== null) ? candleSeries.priceToCoordinate(d.price) : d.y;
+        if (y === null) return;
+        drawCtx.moveTo(0, y);
+        drawCtx.lineTo(drawCanvas.width, y);
         drawCtx.stroke();
+        if (d.price !== undefined && d.price !== null) {
+          drawCtx.fillStyle = "#38bdf8";
+          drawCtx.font = "bold 11px sans-serif";
+          drawCtx.fillText(Number(d.price).toFixed(2), 6, y - 4);
+        }
       } else if (d.type === "trend") {
-        drawCtx.moveTo(d.p1.x, d.p1.y);
-        drawCtx.lineTo(d.p2.x, d.p2.y);
+        const a = timePriceToXY(d.p1);
+        const b = timePriceToXY(d.p2);
+        if (!a || !b) return;
+        drawCtx.moveTo(a.x, a.y);
+        drawCtx.lineTo(b.x, b.y);
         drawCtx.stroke();
       } else if (d.type === "channel") {
+        const a = timePriceToXY(d.p1);
+        const b = timePriceToXY(d.p2);
+        if (!a || !b) return;
         const offset = 35;
-        drawCtx.moveTo(d.p1.x, d.p1.y);
-        drawCtx.lineTo(d.p2.x, d.p2.y);
-        drawCtx.moveTo(d.p1.x, d.p1.y - offset);
-        drawCtx.lineTo(d.p2.x, d.p2.y - offset);
+        drawCtx.moveTo(a.x, a.y);
+        drawCtx.lineTo(b.x, b.y);
+        drawCtx.moveTo(a.x, a.y - offset);
+        drawCtx.lineTo(b.x, b.y - offset);
         drawCtx.stroke();
       } else if (d.type === "rect") {
-        drawCtx.fillStyle = "rgba(56, 189, 248, 0.12)";
-        drawCtx.rect(d.p1.x, d.p1.y, d.p2.x - d.p1.x, d.p2.y - d.p1.y);
+        const a = timePriceToXY(d.p1);
+        const b = timePriceToXY(d.p2);
+        if (!a || !b) return;
+        drawCtx.fillStyle = "rgba(56, 189, 248, 0.14)";
+        drawCtx.rect(a.x, a.y, b.x - a.x, b.y - a.y);
         drawCtx.fill();
         drawCtx.stroke();
       } else if (d.type === "brush" && d.points.length > 1) {
         drawCtx.strokeStyle = "#facc15";
-        drawCtx.moveTo(d.points[0].x, d.points[0].y);
+        const first = timePriceToXY(d.points[0]);
+        if (!first) return;
+        drawCtx.moveTo(first.x, first.y);
         for (let i = 1; i < d.points.length; i++) {
-          drawCtx.lineTo(d.points[i].x, d.points[i].y);
+          const p = timePriceToXY(d.points[i]);
+          if (p) drawCtx.lineTo(p.x, p.y);
         }
         drawCtx.stroke();
       } else if (d.type === "fib") {
+        const a = timePriceToXY(d.p1);
+        const b = timePriceToXY(d.p2);
+        if (!a || !b) return;
         const levels = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
-        const minX = Math.min(d.p1.x, d.p2.x);
-        const maxX = Math.max(d.p1.x, d.p2.x);
-        const dy = d.p2.y - d.p1.y;
-        drawCtx.font = "11px sans-serif";
+        const minX = Math.min(a.x, b.x);
+        const maxX = Math.max(Math.max(a.x, b.x), minX + 140);
+        const dy = b.y - a.y;
+        const p1Val = Number(d.p1.price || 0);
+        const p2Val = Number(d.p2.price || 0);
+        drawCtx.font = "bold 11px sans-serif";
         levels.forEach(lvl => {
-          const y = d.p1.y + dy * lvl;
-          drawCtx.strokeStyle = lvl === 0.618 ? "#f59e0b" : "#94a3b8";
+          const y = a.y + dy * lvl;
+          const color = fibColors[lvl] || "#94a3b8";
+          const priceVal = p1Val + (p2Val - p1Val) * lvl;
+          drawCtx.strokeStyle = color;
+          drawCtx.lineWidth = (lvl === 0.618 || lvl === 0.5) ? 2 : 1.3;
           drawCtx.beginPath();
           drawCtx.moveTo(minX, y);
-          drawCtx.lineTo(Math.max(maxX, minX + 80), y);
+          drawCtx.lineTo(maxX, y);
           drawCtx.stroke();
-          drawCtx.fillStyle = "#e2e8f0";
-          drawCtx.fillText(String(lvl), minX + 4, y - 3);
+          drawCtx.fillStyle = color;
+          drawCtx.fillText(`${lvl} (${priceVal.toFixed(2)})`, minX + 4, y - 4);
         });
       }
     });
@@ -558,12 +612,13 @@
       color: "rgba(239, 68, 68, 0.75)", lineWidth: 1, priceLineVisible: false, lastValueVisible: false
     });
 
+    // توحيد ألوان المتوسطات 50 و 100 و 200 باللون البنفسجي
     ema50Series = chart.addLineSeries({
-      color: "#3b82f6", lineWidth: 1.5, lineVisible: false, priceLineVisible: false,
+      color: "#a855f7", lineWidth: 1.5, lineVisible: false, priceLineVisible: false,
       lastValueVisible: !USE_LEFT_LABELS, title: "50"
     });
     ema100Series = chart.addLineSeries({
-      color: "#f59e0b", lineWidth: 1.5, lineVisible: false, priceLineVisible: false,
+      color: "#a855f7", lineWidth: 1.5, lineVisible: false, priceLineVisible: false,
       lastValueVisible: !USE_LEFT_LABELS, title: "100"
     });
     ema200Series = chart.addLineSeries({
@@ -576,8 +631,8 @@
       lastValueVisible: !USE_LEFT_LABELS, title: "VWAP"
     });
 
-    chart.timeScale().subscribeVisibleTimeRangeChange(() => drawCloud());
-    chart.timeScale().subscribeVisibleLogicalRangeChange(() => drawCloud());
+    chart.timeScale().subscribeVisibleTimeRangeChange(() => { drawCloud(); renderDrawings(); });
+    chart.timeScale().subscribeVisibleLogicalRangeChange(() => { drawCloud(); renderDrawings(); });
   }
 
   function clearPriceLines() {
@@ -814,7 +869,7 @@
     }
 
     updateTriplePowerUI(data.triple_power);
-    requestAnimationFrame(() => drawCloud());
+    requestAnimationFrame(() => { drawCloud(); renderDrawings(); });
   }
 
   window.addEventListener("resize", () => {
@@ -901,7 +956,7 @@
       document.getElementById("rsiBadge").innerText = `RSI: ${data.rsi}`;
 
       chart.timeScale().fitContent();
-      setTimeout(() => drawCloud(), 80);
+      setTimeout(() => { drawCloud(); renderDrawings(); }, 80);
     } catch (e) {
       console.log("Candles load error:", e);
     }
