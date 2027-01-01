@@ -446,6 +446,31 @@
     return slice.reduce((a, b) => a + b, 0) / slice.length;
   }
 
+  // 1. تحويل الشموع إلى Heikin Ashi للعرض على الشارت
+  function toHeikinAshi(candles) {
+    if (!candles || !candles.length) return [];
+    const ha = [];
+    for (let i = 0; i < candles.length; i++) {
+      const c = candles[i];
+      const haClose = (c.open + c.high + c.low + c.close) / 4;
+      const haOpen = i === 0
+        ? (c.open + c.close) / 2
+        : (ha[i - 1].open + ha[i - 1].close) / 2;
+      const haHigh = Math.max(c.high, haOpen, haClose);
+      const haLow = Math.min(c.low, haOpen, haClose);
+      ha.push({
+        time: c.time,
+        open: Number(haOpen.toFixed(4)),
+        high: Number(haHigh.toFixed(4)),
+        low: Number(haLow.toFixed(4)),
+        close: Number(haClose.toFixed(4)),
+        volume: c.volume,
+      });
+    }
+    return ha;
+  }
+
+  // 2. تلوين شمعة السيولة العالية بالأزرق الكامل
   function styleBlackLiquidityCandles(candles) {
     const hasVol = candles.some(c => Number(c.volume || 0) > 0);
     if (!hasVol) return { styled: candles, lastIsBlack: false };
@@ -459,9 +484,9 @@
         if (i >= candles.length - 2) lastIsBlack = true;
         return {
           ...c,
-          color: "#020617",
-          borderColor: "#f8fafc",
-          wickColor: "#f8fafc",
+          color: "#2563eb",
+          borderColor: "#3b82f6",
+          wickColor: "#60a5fa",
         };
       }
       return c;
@@ -497,7 +522,8 @@
     const lastE100 = ema100.length ? ema100[ema100.length - 1].value : null;
     const lastVwap = vwap.length ? vwap[vwap.length - 1].value : null;
 
-    const { styled, lastIsBlack } = styleBlackLiquidityCandles(candles);
+    const haCandles = toHeikinAshi(candles);
+    const { styled, lastIsBlack } = styleBlackLiquidityCandles(haCandles);
     candleSeries.setData(styled);
 
     const swingLookback = candles.slice(-25);
@@ -652,11 +678,30 @@
       const res = await fetch(`/api/stock/${requestedTicker}`);
       const data = await res.json();
       if (requestedTicker !== currentTicker) return;
-      document.getElementById("newsBox").innerText = data.news;
+
+      // عرض الخبر كرابط قابل للفتح إذا توفر news_url
+      const newsBox = document.getElementById("newsBox");
+      if (data.news_url) {
+        newsBox.innerHTML = `<a href="${data.news_url}" target="_blank" rel="noopener" style="color:#60a5fa; text-decoration:underline;">${data.news} ↗</a>`;
+      } else {
+        newsBox.innerText = data.news || "لا توجد أخبار عاجلة حالياً.";
+      }
+
       if (data.short_line || data.splits_line) {
         document.getElementById("extraBox").innerHTML = `${data.short_line || ""}<br>${(data.splits_line || "").replace(/\n/g, "<br>")}`;
       }
-      document.getElementById("secBox").innerHTML = data.sec_summary.replace(/\n/g, "<br>");
+
+      // عرض إفصاحات SEC كروابط قابلة للفتح إذا توفرت sec_items
+      const secBox = document.getElementById("secBox");
+      if (Array.isArray(data.sec_items) && data.sec_items.length) {
+        secBox.innerHTML = data.sec_items.map(it =>
+          it.url
+            ? `• <a href="${it.url}" target="_blank" rel="noopener" style="color:#fbbf24; text-decoration:underline;">${it.label} ↗</a>`
+            : `• ${it.label}`
+        ).join("<br>");
+      } else {
+        secBox.innerHTML = (data.sec_summary || "لا توجد إفصاحات حديثة.").replace(/\n/g, "<br>");
+      }
     } catch (e) {
       console.log("Details load error:", e);
     }
