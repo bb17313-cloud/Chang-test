@@ -13,7 +13,7 @@
       display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
     }
     .brand { font-size: 16px; font-weight: bold; color: #f97316; display: flex; align-items: center; gap: 6px; }
-    .search-box { display: flex; gap: 6px; }
+    .search-box { display: flex; gap: 6px; align-items: center; }
     input {
       background: #1f2937; border: 1px solid #374151; color: #fff;
       padding: 6px 10px; border-radius: 6px; outline: none; width: 130px; text-transform: uppercase;
@@ -23,6 +23,53 @@
       padding: 5px 10px; border-radius: 6px; cursor: pointer; font-size: 12px;
     }
     button:hover, button.active { background: #f97316; color: #fff; border-color: #f97316; }
+
+    #drawToggleBtn {
+      background: #1f2937;
+      border: 1px solid #374151;
+      font-size: 14px;
+      padding: 4px 8px;
+      line-height: 1.2;
+    }
+    #drawToggleBtn.active {
+      background: #2563eb;
+      border-color: #3b82f6;
+      color: #fff;
+    }
+
+    #drawToolbar {
+      display: none;
+      position: fixed;
+      top: 56px;
+      left: 12px;
+      z-index: 999;
+      background: #ffffff;
+      color: #111827;
+      padding: 6px 10px;
+      border-radius: 20px;
+      box-shadow: 0 4px 18px rgba(0,0,0,0.45);
+      gap: 6px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    #drawToolbar button {
+      background: #f3f4f6;
+      color: #111827;
+      border: 1px solid #d1d5db;
+      padding: 4px 8px;
+      border-radius: 8px;
+      font-size: 13px;
+    }
+    #drawToolbar button.tool-active {
+      background: #2563eb;
+      color: #ffffff;
+      border-color: #2563eb;
+    }
+    #drawToolbar button.clear-btn {
+      background: #ef4444;
+      color: #ffffff;
+      border-color: #dc2626;
+    }
 
     .layout { display: grid; grid-template-columns: 260px 1fr; flex: 1; min-height: 0; }
     aside { background: #111827; border-left: 1px solid #1f2937; display: flex; flex-direction: column; overflow: hidden; }
@@ -64,19 +111,21 @@
     .badge.ok { color: #22c55e; border: 1px solid #166534; background: rgba(34, 197, 94, 0.12); }
     .badge.wait { color: #fbbf24; border: 1px solid #92400e; background: rgba(251, 191, 36, 0.1); }
 
+    /* السعر الحالي بخلفية زرقاء ويتغير الرقم بداخله للأخضر أو الأحمر */
     #livePrice {
-      background: #ffffff !important;
-      color: #111827;
+      background: #2563eb !important;
+      color: #ffffff;
       font-weight: 800;
       font-size: 13px;
       padding: 3px 10px;
       border-radius: 6px;
       direction: ltr;
       display: inline-block;
+      border: 1px solid #3b82f6;
       transition: color 0.2s ease;
     }
-    #livePrice.up { color: #16a34a; }
-    #livePrice.down { color: #dc2626; }
+    #livePrice.up { color: #4ade80; }
+    #livePrice.down { color: #f87171; }
 
     .tp-row {
       display: flex; gap: 6px; flex-wrap: wrap; align-items: center;
@@ -110,6 +159,17 @@
       z-index: 2;
     }
 
+    #drawCanvas {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 4;
+      touch-action: none;
+    }
+
     .bottom-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; min-height: 120px; max-height: 185px; }
     .card {
       background: #111827; border: 1px solid #1f2937; border-radius: 8px;
@@ -137,8 +197,19 @@
   <div class="search-box">
     <input id="tickerInput" placeholder="NVDA" />
     <button onclick="selectTicker(document.getElementById('tickerInput').value)">بحث</button>
+    <button id="drawToggleBtn" onclick="toggleDrawToolbar()" title="أدوات الرسم">⭐</button>
   </div>
 </header>
+
+<div id="drawToolbar">
+  <button onclick="setDrawTool('hline', this)" title="خط أفقي">━</button>
+  <button onclick="setDrawTool('trend', this)" title="خط اتجاه">╱</button>
+  <button onclick="setDrawTool('channel', this)" title="قناة سعرية">⫽</button>
+  <button onclick="setDrawTool('brush', this)" title="فرشاة">🖌️</button>
+  <button onclick="setDrawTool('rect', this)" title="مستطيل">▭</button>
+  <button onclick="setDrawTool('fib', this)" title="فيبوناتشي">≡</button>
+  <button class="clear-btn" onclick="clearDrawings()" title="مسح الرسومات">مسح</button>
+</div>
 
 <div class="layout">
   <aside>
@@ -217,8 +288,164 @@
 
   let cloudCanvas = null;
   let cloudCtx = null;
+  let drawCanvas = null;
+  let drawCtx = null;
   let lastEma8Data = [];
   let lastEma21Data = [];
+
+  // متغيرات أدوات الرسم
+  let activeDrawTool = null;
+  let userDrawings = [];
+  let isDrawing = false;
+  let currentBrushPath = [];
+  let tempStart = null;
+
+  function toggleDrawToolbar() {
+    const tb = document.getElementById("drawToolbar");
+    const btn = document.getElementById("drawToggleBtn");
+    const isHidden = tb.style.display === "none" || tb.style.display === "";
+    tb.style.display = isHidden ? "flex" : "none";
+    btn.classList.toggle("active", isHidden);
+    if (!isHidden) {
+      activeDrawTool = null;
+      if (drawCanvas) drawCanvas.style.pointerEvents = "none";
+      document.querySelectorAll("#drawToolbar button").forEach(b => b.classList.remove("tool-active"));
+    }
+  }
+
+  function setDrawTool(tool, btn) {
+    if (activeDrawTool === tool) {
+      activeDrawTool = null;
+      if (drawCanvas) drawCanvas.style.pointerEvents = "none";
+      btn.classList.remove("tool-active");
+      return;
+    }
+    activeDrawTool = tool;
+    document.querySelectorAll("#drawToolbar button").forEach(b => b.classList.remove("tool-active"));
+    if (btn) btn.classList.add("tool-active");
+    if (drawCanvas) drawCanvas.style.pointerEvents = "auto";
+  }
+
+  function clearDrawings() {
+    userDrawings = [];
+    renderDrawings();
+  }
+
+  function getPointerPos(e) {
+    const rect = drawCanvas.getBoundingClientRect();
+    const src = (e.touches && e.touches[0]) ? e.touches[0] : (e.changedTouches && e.changedTouches[0]) ? e.changedTouches[0] : e;
+    return { x: src.clientX - rect.left, y: src.clientY - rect.top };
+  }
+
+  function bindDrawEvents() {
+    if (!drawCanvas) return;
+    const onDown = (e) => {
+      if (!activeDrawTool) return;
+      e.preventDefault();
+      const pt = getPointerPos(e);
+      isDrawing = true;
+      tempStart = pt;
+      if (activeDrawTool === "hline") {
+        userDrawings.push({ type: "hline", y: pt.y });
+        isDrawing = false;
+        renderDrawings();
+      } else if (activeDrawTool === "brush") {
+        currentBrushPath = [pt];
+      }
+    };
+    const onMove = (e) => {
+      if (!isDrawing || !activeDrawTool) return;
+      e.preventDefault();
+      const pt = getPointerPos(e);
+      if (activeDrawTool === "brush") {
+        currentBrushPath.push(pt);
+        renderDrawings({ type: "brush", points: currentBrushPath });
+      } else {
+        renderDrawings({ type: activeDrawTool, p1: tempStart, p2: pt });
+      }
+    };
+    const onUp = (e) => {
+      if (!isDrawing || !activeDrawTool) return;
+      const pt = getPointerPos(e);
+      isDrawing = false;
+      if (activeDrawTool === "brush" && currentBrushPath.length > 1) {
+        userDrawings.push({ type: "brush", points: currentBrushPath.slice() });
+        currentBrushPath = [];
+      } else if (tempStart && activeDrawTool !== "hline") {
+        userDrawings.push({ type: activeDrawTool, p1: tempStart, p2: pt });
+      }
+      tempStart = null;
+      renderDrawings();
+    };
+
+    drawCanvas.addEventListener("mousedown", onDown);
+    drawCanvas.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    drawCanvas.addEventListener("touchstart", onDown, { passive: false });
+    drawCanvas.addEventListener("touchmove", onMove, { passive: false });
+    drawCanvas.addEventListener("touchend", onUp);
+  }
+
+  function renderDrawings(preview = null) {
+    if (!drawCanvas || !drawCtx) return;
+    const container = document.getElementById("chart");
+    if (drawCanvas.width !== container.clientWidth || drawCanvas.height !== container.clientHeight) {
+      drawCanvas.width = container.clientWidth;
+      drawCanvas.height = container.clientHeight;
+    }
+    drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+
+    const list = preview ? userDrawings.concat([preview]) : userDrawings;
+    list.forEach(d => {
+      drawCtx.strokeStyle = "#38bdf8";
+      drawCtx.lineWidth = 2;
+      drawCtx.beginPath();
+      if (d.type === "hline") {
+        drawCtx.moveTo(0, d.y);
+        drawCtx.lineTo(drawCanvas.width, d.y);
+        drawCtx.stroke();
+      } else if (d.type === "trend") {
+        drawCtx.moveTo(d.p1.x, d.p1.y);
+        drawCtx.lineTo(d.p2.x, d.p2.y);
+        drawCtx.stroke();
+      } else if (d.type === "channel") {
+        const offset = 35;
+        drawCtx.moveTo(d.p1.x, d.p1.y);
+        drawCtx.lineTo(d.p2.x, d.p2.y);
+        drawCtx.moveTo(d.p1.x, d.p1.y - offset);
+        drawCtx.lineTo(d.p2.x, d.p2.y - offset);
+        drawCtx.stroke();
+      } else if (d.type === "rect") {
+        drawCtx.fillStyle = "rgba(56, 189, 248, 0.12)";
+        drawCtx.rect(d.p1.x, d.p1.y, d.p2.x - d.p1.x, d.p2.y - d.p1.y);
+        drawCtx.fill();
+        drawCtx.stroke();
+      } else if (d.type === "brush" && d.points.length > 1) {
+        drawCtx.strokeStyle = "#facc15";
+        drawCtx.moveTo(d.points[0].x, d.points[0].y);
+        for (let i = 1; i < d.points.length; i++) {
+          drawCtx.lineTo(d.points[i].x, d.points[i].y);
+        }
+        drawCtx.stroke();
+      } else if (d.type === "fib") {
+        const levels = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
+        const minX = Math.min(d.p1.x, d.p2.x);
+        const maxX = Math.max(d.p1.x, d.p2.x);
+        const dy = d.p2.y - d.p1.y;
+        drawCtx.font = "11px sans-serif";
+        levels.forEach(lvl => {
+          const y = d.p1.y + dy * lvl;
+          drawCtx.strokeStyle = lvl === 0.618 ? "#f59e0b" : "#94a3b8";
+          drawCtx.beginPath();
+          drawCtx.moveTo(minX, y);
+          drawCtx.lineTo(Math.max(maxX, minX + 80), y);
+          drawCtx.stroke();
+          drawCtx.fillStyle = "#e2e8f0";
+          drawCtx.fillText(String(lvl), minX + 4, y - 3);
+        });
+      }
+    });
+  }
 
   function isSaudiTicker(t) {
     return /^\d{4}(\.SR)?$/i.test(String(t || "").trim());
@@ -303,6 +530,16 @@
     cloudCanvas.height = container.clientHeight;
     container.appendChild(cloudCanvas);
     cloudCtx = cloudCanvas.getContext("2d");
+
+    drawCanvas = document.createElement("canvas");
+    drawCanvas.id = "drawCanvas";
+    drawCanvas.width = container.clientWidth;
+    drawCanvas.height = container.clientHeight;
+    if (activeDrawTool) drawCanvas.style.pointerEvents = "auto";
+    container.appendChild(drawCanvas);
+    drawCtx = drawCanvas.getContext("2d");
+    bindDrawEvents();
+    renderDrawings();
 
     candleSeries = chart.addCandlestickSeries({
       upColor: "#22c55e",
@@ -585,6 +822,7 @@
       const container = document.getElementById("chart");
       chart.applyOptions({ width: container.clientWidth, height: container.clientHeight });
       drawCloud();
+      renderDrawings();
     }
   });
 
