@@ -122,6 +122,69 @@
       color: #fff;
     }
 
+    /* شريط خصائص الرسم المحدد (مثل TradingView) */
+    #drawStyleBar {
+      display: none;
+      position: fixed;
+      top: 158px;
+      left: 16px;
+      z-index: 9998;
+      background: #161b26;
+      border: 1px solid #374151;
+      padding: 5px 8px;
+      border-radius: 10px;
+      box-shadow: 0 6px 20px rgba(0,0,0,0.65);
+      gap: 6px;
+      align-items: center;
+      max-width: calc(100vw - 24px);
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    #drawStyleBar::-webkit-scrollbar { display: none; }
+    .ds-sep {
+      width: 1px;
+      height: 18px;
+      background: #2b313f;
+      flex-shrink: 0;
+    }
+    .color-dot {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      border: 2px solid transparent;
+      cursor: pointer;
+      flex-shrink: 0;
+      padding: 0;
+    }
+    .color-dot.selected {
+      border-color: #ffffff;
+      transform: scale(1.15);
+    }
+    #drawStyleBar .ds-btn {
+      background: #1f2937;
+      border: 1px solid #374151;
+      color: #e5e7eb;
+      padding: 3px 7px;
+      border-radius: 6px;
+      font-size: 11px;
+      flex-shrink: 0;
+      white-space: nowrap;
+    }
+    #drawStyleBar .ds-btn.active {
+      background: #f97316;
+      border-color: #f97316;
+      color: #fff;
+    }
+    #drawStyleBar .ds-btn.danger {
+      background: rgba(239, 68, 68, 0.15);
+      border-color: rgba(239, 68, 68, 0.4);
+      color: #f87171;
+    }
+    #drawStyleBar .ds-btn.danger:hover {
+      background: #ef4444;
+      color: #fff;
+    }
+
     .layout { display: grid; grid-template-columns: 260px 1fr; flex: 1; min-height: 0; }
     aside { background: #111827; border-left: 1px solid #1f2937; display: flex; flex-direction: column; overflow: hidden; }
     .sig-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px; border-bottom: 1px solid #1f2937; }
@@ -235,7 +298,7 @@
       left: 0;
       width: 100%;
       height: 100%;
-      pointer-events: none;
+      pointer-events: auto;
       z-index: 4;
       touch-action: none;
     }
@@ -275,8 +338,8 @@
   </div>
 </header>
 
+<!-- شريط الأدوات العائم -->
 <div id="drawToolbar">
-  <!-- مقبض السحب لتحريك الشريط -->
   <div class="tv-drag-handle" id="tvDragHandle" title="اسحب لتحريك الشريط">
     <svg width="10" height="16" viewBox="0 0 10 18" fill="currentColor" stroke="none">
       <circle cx="2" cy="3" r="1.5"/><circle cx="8" cy="3" r="1.5"/>
@@ -320,8 +383,35 @@
     <svg viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="10" x2="20" y2="10"/><line x1="4" y1="14" x2="20" y2="14"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="6" cy="18" r="1.5" fill="#161b26"/><circle cx="18" cy="6" r="1.5" fill="#161b26"/></svg>
   </button>
 
-  <!-- مسح -->
+  <!-- تراجع -->
+  <button onclick="undoDrawing()" title="تراجع (Ctrl+Z)">
+    <svg viewBox="0 0 24 24"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+  </button>
+
+  <!-- مسح الكل -->
   <button class="clear-btn" onclick="clearDrawings()" title="مسح جميع الرسومات">مسح</button>
+</div>
+
+<!-- شريط خصائص الرسم المحدد (مثل TradingView) -->
+<div id="drawStyleBar">
+  <button class="color-dot" style="background:#38bdf8" onclick="updateSelectedStyle({color:'#38bdf8'})" title="أزرق"></button>
+  <button class="color-dot" style="background:#f97316" onclick="updateSelectedStyle({color:'#f97316'})" title="برتقالي"></button>
+  <button class="color-dot" style="background:#22c55e" onclick="updateSelectedStyle({color:'#22c55e'})" title="أخضر"></button>
+  <button class="color-dot" style="background:#ef4444" onclick="updateSelectedStyle({color:'#ef4444'})" title="أحمر"></button>
+  <button class="color-dot" style="background:#facc15" onclick="updateSelectedStyle({color:'#facc15'})" title="أصفر"></button>
+  <button class="color-dot" style="background:#ffffff" onclick="updateSelectedStyle({color:'#ffffff'})" title="أبيض"></button>
+  <div class="ds-sep"></div>
+  <button class="ds-btn" data-w="1" onclick="updateSelectedStyle({lineWidth:1})">1px</button>
+  <button class="ds-btn" data-w="2" onclick="updateSelectedStyle({lineWidth:2})">2px</button>
+  <button class="ds-btn" data-w="3" onclick="updateSelectedStyle({lineWidth:3})">3px</button>
+  <div class="ds-sep"></div>
+  <button class="ds-btn" data-d="solid" onclick="updateSelectedStyle({dash:'solid'})">متصل</button>
+  <button class="ds-btn" data-d="dashed" onclick="updateSelectedStyle({dash:'dashed'})">متقطع</button>
+  <button class="ds-btn" data-d="dotted" onclick="updateSelectedStyle({dash:'dotted'})">منقط</button>
+  <div class="ds-sep"></div>
+  <button class="ds-btn" id="lockDrawBtn" onclick="toggleLockSelected()" title="قفل / فك قفل الرسم">🔓</button>
+  <button class="ds-btn" onclick="duplicateSelected()" title="تكرار الرسم">📋</button>
+  <button class="ds-btn danger" onclick="deleteSelectedDrawing()" title="حذف الرسم المحدد">🗑️</button>
 </div>
 
 <div class="layout">
@@ -406,12 +496,58 @@
   let lastEma8Data = [];
   let lastEma21Data = [];
 
-  // متغيرات أدوات الرسم
+  // متغيرات أدوات الرسم والتعديل الاحترافية
   let activeDrawTool = null;
   let userDrawings = [];
+  let undoStack = [];
+  let selectedDrawingIdx = -1;
+  let dragMode = null; // 'new' | 'p1' | 'p2' | 'move'
+  let dragStartPt = null;
+  let dragStartOrig = null;
   let isDrawing = false;
   let currentBrushPath = [];
   let tempStart = null;
+
+  function storageKey(t = currentTicker) {
+    return `radar_drawings_${String(t || "NVDA").toUpperCase()}`;
+  }
+
+  function saveDrawingsToStorage() {
+    try {
+      localStorage.setItem(storageKey(), JSON.stringify(userDrawings));
+    } catch (_) {}
+  }
+
+  function loadDrawingsFromStorage(ticker) {
+    try {
+      const raw = localStorage.getItem(storageKey(ticker));
+      userDrawings = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(userDrawings)) userDrawings = [];
+    } catch (_) {
+      userDrawings = [];
+    }
+    selectedDrawingIdx = -1;
+    undoStack = [];
+    updateStyleBarUI();
+  }
+
+  function pushUndo() {
+    undoStack.push(JSON.stringify(userDrawings));
+    if (undoStack.length > 30) undoStack.shift();
+  }
+
+  function undoDrawing() {
+    if (!undoStack.length) return;
+    try {
+      userDrawings = JSON.parse(undoStack.pop());
+    } catch (_) {
+      return;
+    }
+    selectedDrawingIdx = -1;
+    saveDrawingsToStorage();
+    updateStyleBarUI();
+    renderDrawings();
+  }
 
   function toggleDrawToolbar() {
     const tb = document.getElementById("drawToolbar");
@@ -421,28 +557,132 @@
     btn.classList.toggle("active", isHidden);
     if (!isHidden) {
       activeDrawTool = null;
-      if (drawCanvas) drawCanvas.style.pointerEvents = "none";
+      selectedDrawingIdx = -1;
       document.querySelectorAll("#drawToolbar button").forEach(b => b.classList.remove("tool-active"));
+      updateStyleBarUI();
+      renderDrawings();
     }
   }
 
   function setDrawTool(tool, btn) {
     if (activeDrawTool === tool) {
       activeDrawTool = null;
-      if (drawCanvas) drawCanvas.style.pointerEvents = "none";
       btn.classList.remove("tool-active");
-      return;
+    } else {
+      activeDrawTool = tool;
+      selectedDrawingIdx = -1;
+      document.querySelectorAll("#drawToolbar button").forEach(b => b.classList.remove("tool-active"));
+      if (btn) btn.classList.add("tool-active");
     }
-    activeDrawTool = tool;
-    document.querySelectorAll("#drawToolbar button").forEach(b => b.classList.remove("tool-active"));
-    if (btn) btn.classList.add("tool-active");
-    if (drawCanvas) drawCanvas.style.pointerEvents = "auto";
+    updateStyleBarUI();
+    renderDrawings();
   }
 
   function clearDrawings() {
+    if (!userDrawings.length) return;
+    pushUndo();
     userDrawings = [];
+    selectedDrawingIdx = -1;
+    saveDrawingsToStorage();
+    updateStyleBarUI();
     renderDrawings();
   }
+
+  function deleteSelectedDrawing() {
+    if (selectedDrawingIdx < 0 || !userDrawings[selectedDrawingIdx]) return;
+    pushUndo();
+    userDrawings.splice(selectedDrawingIdx, 1);
+    selectedDrawingIdx = -1;
+    saveDrawingsToStorage();
+    updateStyleBarUI();
+    renderDrawings();
+  }
+
+  function toggleLockSelected() {
+    if (selectedDrawingIdx < 0 || !userDrawings[selectedDrawingIdx]) return;
+    pushUndo();
+    const d = userDrawings[selectedDrawingIdx];
+    d.locked = !d.locked;
+    saveDrawingsToStorage();
+    updateStyleBarUI();
+    renderDrawings();
+  }
+
+  function duplicateSelected() {
+    if (selectedDrawingIdx < 0 || !userDrawings[selectedDrawingIdx]) return;
+    pushUndo();
+    const orig = JSON.parse(JSON.stringify(userDrawings[selectedDrawingIdx]));
+    orig.locked = false;
+    if (orig.type === "hline" && orig.price !== undefined) {
+      orig.price = Number(orig.price) * 1.01;
+    } else if (orig.p1 && orig.p2) {
+      const a = timePriceToXY(orig.p1);
+      const b = timePriceToXY(orig.p2);
+      if (a && b) {
+        const shift = 22;
+        orig.p1 = { x: a.x + shift, y: a.y + shift, time: chart.timeScale().coordinateToTime(a.x + shift), price: candleSeries.coordinateToPrice(a.y + shift) };
+        orig.p2 = { x: b.x + shift, y: b.y + shift, time: chart.timeScale().coordinateToTime(b.x + shift), price: candleSeries.coordinateToPrice(b.y + shift) };
+      }
+    }
+    userDrawings.push(orig);
+    selectedDrawingIdx = userDrawings.length - 1;
+    saveDrawingsToStorage();
+    updateStyleBarUI();
+    renderDrawings();
+  }
+
+  function updateSelectedStyle(patch) {
+    if (selectedDrawingIdx < 0 || !userDrawings[selectedDrawingIdx]) return;
+    pushUndo();
+    Object.assign(userDrawings[selectedDrawingIdx], patch);
+    saveDrawingsToStorage();
+    updateStyleBarUI();
+    renderDrawings();
+  }
+
+  function updateStyleBarUI() {
+    const bar = document.getElementById("drawStyleBar");
+    if (!bar) return;
+    if (selectedDrawingIdx < 0 || !userDrawings[selectedDrawingIdx]) {
+      bar.style.display = "none";
+      return;
+    }
+    const d = userDrawings[selectedDrawingIdx];
+    bar.style.display = "flex";
+    const curColor = d.color || "#38bdf8";
+    bar.querySelectorAll(".color-dot").forEach(dot => {
+      dot.classList.toggle("selected", dot.style.background.toLowerCase() === hexToRgbString(curColor).toLowerCase() || dot.getAttribute("onclick").includes(curColor));
+    });
+    const curW = String(d.lineWidth || 2);
+    bar.querySelectorAll(".ds-btn[data-w]").forEach(b => b.classList.toggle("active", b.dataset.w === curW));
+    const curD = d.dash || "solid";
+    bar.querySelectorAll(".ds-btn[data-d]").forEach(b => b.classList.toggle("active", b.dataset.d === curD));
+    const lockBtn = document.getElementById("lockDrawBtn");
+    if (lockBtn) {
+      lockBtn.innerText = d.locked ? "🔒" : "🔓";
+      lockBtn.classList.toggle("active", !!d.locked);
+    }
+  }
+
+  function hexToRgbString(hex) {
+    if (!hex || !hex.startsWith("#")) return "";
+    const r = parseInt(hex.slice(1, 3), 16);
+    const g = parseInt(hex.slice(3, 5), 16);
+    const b = parseInt(hex.slice(5, 7), 16);
+    return `rgb(${r}, ${g}, ${b})`;
+  }
+
+  // اختصارات الكيبورد: Delete لحذف المحدد، Ctrl+Z للتراجع
+  window.addEventListener("keydown", (e) => {
+    if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
+    if ((e.key === "Delete" || e.key === "Backspace") && selectedDrawingIdx >= 0) {
+      e.preventDefault();
+      deleteSelectedDrawing();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+      e.preventDefault();
+      undoDrawing();
+    }
+  });
 
   // تفعيل سحب شريط الأدوات العائم
   (function enableToolbarDrag() {
@@ -495,43 +735,158 @@
     return (pt.x !== undefined && pt.y !== undefined) ? { x: pt.x, y: pt.y } : null;
   }
 
+  function distToSegment(px, py, x1, y1, x2, y2) {
+    const dx = x2 - x1, dy = y2 - y1;
+    if (dx === 0 && dy === 0) return Math.hypot(px - x1, py - y1);
+    const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy)));
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  }
+
+  function hitTestDrawing(x, y) {
+    const tol = 18;
+    for (let i = userDrawings.length - 1; i >= 0; i--) {
+      const d = userDrawings[i];
+      if (d.type === "hline") {
+        const hy = (d.price !== undefined && d.price !== null) ? candleSeries.priceToCoordinate(d.price) : d.y;
+        if (hy !== null && Math.abs(y - hy) <= tol) return { idx: i, mode: "move" };
+      } else if (d.p1 && d.p2) {
+        const a = timePriceToXY(d.p1);
+        const b = timePriceToXY(d.p2);
+        if (!a || !b) continue;
+        if (Math.hypot(x - a.x, y - a.y) <= tol) return { idx: i, mode: "p1" };
+        if (Math.hypot(x - b.x, y - b.y) <= tol) return { idx: i, mode: "p2" };
+        if (d.type === "rect" || d.type === "range" || d.type === "fib") {
+          const minX = Math.min(a.x, b.x) - 6, maxX = Math.max(a.x, b.x) + 6;
+          const minY = Math.min(a.y, b.y) - 6, maxY = Math.max(a.y, b.y) + 6;
+          if (x >= minX && x <= maxX && y >= minY && y <= maxY) return { idx: i, mode: "move" };
+        } else if (distToSegment(x, y, a.x, a.y, b.x, b.y) <= tol) {
+          return { idx: i, mode: "move" };
+        }
+      }
+    }
+    return null;
+  }
+
   function bindDrawEvents() {
     if (!drawCanvas) return;
+    drawCanvas.style.pointerEvents = "auto";
+
     const onDown = (e) => {
-      if (!activeDrawTool) return;
-      e.preventDefault();
       const pt = pointToTimePrice(e);
+
+      // 1. إذا لم تكن هناك أداة مفعّلة -> تحديد/سحب رسم موجود
+      if (!activeDrawTool) {
+        const hit = hitTestDrawing(pt.x, pt.y);
+        if (hit) {
+          e.preventDefault();
+          selectedDrawingIdx = hit.idx;
+          const d = userDrawings[hit.idx];
+          updateStyleBarUI();
+          if (d.locked) {
+            isDrawing = false;
+            dragMode = null;
+            renderDrawings();
+            return;
+          }
+          pushUndo();
+          dragMode = hit.mode;
+          dragStartPt = pt;
+          dragStartOrig = JSON.parse(JSON.stringify(d));
+          isDrawing = true;
+          renderDrawings();
+        } else {
+          selectedDrawingIdx = -1;
+          dragMode = null;
+          updateStyleBarUI();
+          renderDrawings();
+        }
+        return;
+      }
+
+      // 2. رسم جديد
+      e.preventDefault();
+      pushUndo();
       isDrawing = true;
+      dragMode = "new";
       tempStart = pt;
       if (activeDrawTool === "hline") {
-        userDrawings.push({ type: "hline", price: pt.price, y: pt.y });
+        userDrawings.push({ type: "hline", price: pt.price, y: pt.y, color: "#38bdf8", lineWidth: 2, dash: "solid", locked: false });
+        selectedDrawingIdx = userDrawings.length - 1;
         isDrawing = false;
+        dragMode = null;
+        activeDrawTool = null;
+        document.querySelectorAll("#drawToolbar button").forEach(b => b.classList.remove("tool-active"));
+        saveDrawingsToStorage();
+        updateStyleBarUI();
         renderDrawings();
       } else if (activeDrawTool === "brush") {
         currentBrushPath = [pt];
       }
     };
+
     const onMove = (e) => {
-      if (!isDrawing || !activeDrawTool) return;
-      e.preventDefault();
+      if (!isDrawing) return;
       const pt = pointToTimePrice(e);
-      if (activeDrawTool === "brush") {
-        currentBrushPath.push(pt);
-        renderDrawings({ type: "brush", points: currentBrushPath });
-      } else {
-        renderDrawings({ type: activeDrawTool, p1: tempStart, p2: pt });
+
+      if (dragMode !== "new" && selectedDrawingIdx >= 0 && dragStartOrig) {
+        e.preventDefault();
+        const d = userDrawings[selectedDrawingIdx];
+        if (d.locked) return;
+        if (d.type === "hline" && dragMode === "move") {
+          d.price = pt.price;
+          d.y = pt.y;
+        } else if (dragMode === "p1") {
+          d.p1 = pt;
+        } else if (dragMode === "p2") {
+          d.p2 = pt;
+        } else if (dragMode === "move" && d.p1 && d.p2) {
+          const origA = timePriceToXY(dragStartOrig.p1);
+          const origB = timePriceToXY(dragStartOrig.p2);
+          if (origA && origB) {
+            const dx = pt.x - dragStartPt.x;
+            const dy = pt.y - dragStartPt.y;
+            const newAX = origA.x + dx, newAY = origA.y + dy;
+            const newBX = origB.x + dx, newBY = origB.y + dy;
+            d.p1 = { x: newAX, y: newAY, time: chart.timeScale().coordinateToTime(newAX), price: candleSeries.coordinateToPrice(newAY) };
+            d.p2 = { x: newBX, y: newBY, time: chart.timeScale().coordinateToTime(newBX), price: candleSeries.coordinateToPrice(newBY) };
+          }
+        }
+        renderDrawings();
+        return;
+      }
+
+      if (activeDrawTool) {
+        e.preventDefault();
+        if (activeDrawTool === "brush") {
+          currentBrushPath.push(pt);
+          renderDrawings({ type: "brush", points: currentBrushPath, color: "#facc15", lineWidth: 2 });
+        } else {
+          renderDrawings({ type: activeDrawTool, p1: tempStart, p2: pt, color: "#38bdf8", lineWidth: 2 });
+        }
       }
     };
+
     const onUp = (e) => {
-      if (!isDrawing || !activeDrawTool) return;
+      if (!isDrawing) return;
       const pt = pointToTimePrice(e);
       isDrawing = false;
-      if (activeDrawTool === "brush" && currentBrushPath.length > 1) {
-        userDrawings.push({ type: "brush", points: currentBrushPath.slice() });
-        currentBrushPath = [];
-      } else if (tempStart && activeDrawTool !== "hline") {
-        userDrawings.push({ type: activeDrawTool, p1: tempStart, p2: pt });
+
+      if (dragMode === "new") {
+        if (activeDrawTool === "brush" && currentBrushPath.length > 1) {
+          userDrawings.push({ type: "brush", points: currentBrushPath.slice(), color: "#facc15", lineWidth: 2, dash: "solid", locked: false });
+          currentBrushPath = [];
+        } else if (tempStart && activeDrawTool !== "hline") {
+          userDrawings.push({ type: activeDrawTool, p1: tempStart, p2: pt, color: "#38bdf8", lineWidth: 2, dash: "solid", locked: false });
+        }
+        selectedDrawingIdx = userDrawings.length - 1;
+        activeDrawTool = null;
+        document.querySelectorAll("#drawToolbar button").forEach(b => b.classList.remove("tool-active"));
       }
+      saveDrawingsToStorage();
+      updateStyleBarUI();
+      dragMode = null;
+      dragStartPt = null;
+      dragStartOrig = null;
       tempStart = null;
       renderDrawings();
     };
@@ -544,6 +899,12 @@
     drawCanvas.addEventListener("touchend", onUp);
   }
 
+  function applyDash(ctx, dash) {
+    if (dash === "dashed") ctx.setLineDash([7, 5]);
+    else if (dash === "dotted") ctx.setLineDash([2, 4]);
+    else ctx.setLineDash([]);
+  }
+
   function renderDrawings(preview = null) {
     if (!drawCanvas || !drawCtx || !chart || !candleSeries) return;
     const container = document.getElementById("chart");
@@ -554,61 +915,80 @@
     drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
 
     const fibColors = {
-      0: "#94a3b8",
-      0.236: "#ef4444",
-      0.382: "#f97316",
-      0.5: "#22c55e",
-      0.618: "#f59e0b",
-      0.786: "#38bdf8",
-      1: "#94a3b8",
+      0: "#94a3b8", 0.236: "#ef4444", 0.382: "#f97316",
+      0.5: "#22c55e", 0.618: "#f59e0b", 0.786: "#38bdf8", 1: "#94a3b8",
+    };
+
+    const drawHandle = (x, y, locked) => {
+      drawCtx.save();
+      drawCtx.setLineDash([]);
+      drawCtx.beginPath();
+      drawCtx.arc(x, y, 6, 0, Math.PI * 2);
+      drawCtx.fillStyle = locked ? "#6b7280" : "#ffffff";
+      drawCtx.fill();
+      drawCtx.lineWidth = 2;
+      drawCtx.strokeStyle = locked ? "#374151" : "#f97316";
+      drawCtx.stroke();
+      drawCtx.restore();
     };
 
     const list = preview ? userDrawings.concat([preview]) : userDrawings;
-    list.forEach(d => {
-      drawCtx.strokeStyle = "#38bdf8";
-      drawCtx.lineWidth = 2;
+    list.forEach((d, idx) => {
+      const isSelected = !preview && idx === selectedDrawingIdx;
+      const strokeColor = d.color || "#38bdf8";
+      const lineW = Number(d.lineWidth || 2);
+
+      drawCtx.save();
+      drawCtx.strokeStyle = strokeColor;
+      drawCtx.lineWidth = isSelected ? Math.max(lineW, 2.5) : lineW;
+      applyDash(drawCtx, d.dash);
       drawCtx.beginPath();
 
       if (d.type === "hline") {
         const y = (d.price !== undefined && d.price !== null) ? candleSeries.priceToCoordinate(d.price) : d.y;
-        if (y === null) return;
+        if (y === null) { drawCtx.restore(); return; }
         drawCtx.moveTo(0, y);
         drawCtx.lineTo(drawCanvas.width, y);
         drawCtx.stroke();
+        drawCtx.setLineDash([]);
         if (d.price !== undefined && d.price !== null) {
-          drawCtx.fillStyle = "#38bdf8";
+          drawCtx.fillStyle = strokeColor;
           drawCtx.font = "bold 11px sans-serif";
           drawCtx.fillText(Number(d.price).toFixed(2), 6, y - 4);
         }
+        if (isSelected) drawHandle(40, y, d.locked);
       } else if (d.type === "trend") {
         const a = timePriceToXY(d.p1);
         const b = timePriceToXY(d.p2);
-        if (!a || !b) return;
+        if (!a || !b) { drawCtx.restore(); return; }
         drawCtx.moveTo(a.x, a.y);
         drawCtx.lineTo(b.x, b.y);
         drawCtx.stroke();
+        if (isSelected) { drawHandle(a.x, a.y, d.locked); drawHandle(b.x, b.y, d.locked); }
       } else if (d.type === "channel") {
         const a = timePriceToXY(d.p1);
         const b = timePriceToXY(d.p2);
-        if (!a || !b) return;
+        if (!a || !b) { drawCtx.restore(); return; }
         const offset = 35;
         drawCtx.moveTo(a.x, a.y);
         drawCtx.lineTo(b.x, b.y);
         drawCtx.moveTo(a.x, a.y - offset);
         drawCtx.lineTo(b.x, b.y - offset);
         drawCtx.stroke();
+        if (isSelected) { drawHandle(a.x, a.y, d.locked); drawHandle(b.x, b.y, d.locked); }
       } else if (d.type === "rect") {
         const a = timePriceToXY(d.p1);
         const b = timePriceToXY(d.p2);
-        if (!a || !b) return;
+        if (!a || !b) { drawCtx.restore(); return; }
         drawCtx.fillStyle = "rgba(56, 189, 248, 0.14)";
         drawCtx.rect(a.x, a.y, b.x - a.x, b.y - a.y);
         drawCtx.fill();
         drawCtx.stroke();
+        if (isSelected) { drawHandle(a.x, a.y, d.locked); drawHandle(b.x, b.y, d.locked); }
       } else if (d.type === "range") {
         const a = timePriceToXY(d.p1);
         const b = timePriceToXY(d.p2);
-        if (!a || !b) return;
+        if (!a || !b) { drawCtx.restore(); return; }
         const p1 = Number(d.p1.price || 0);
         const p2 = Number(d.p2.price || 0);
         const diff = p2 - p1;
@@ -623,19 +1003,26 @@
         drawCtx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
 
         const midX = (a.x + b.x) / 2;
+        const midY = (a.y + b.y) / 2;
         drawCtx.beginPath();
         drawCtx.moveTo(midX, a.y);
         drawCtx.lineTo(midX, b.y);
         drawCtx.stroke();
 
+        drawCtx.setLineDash([]);
         const label = `${isUp ? "+" : ""}${diff.toFixed(2)} (${isUp ? "+" : ""}${pct.toFixed(2)}%)`;
-        drawCtx.fillStyle = color;
         drawCtx.font = "bold 11px sans-serif";
-        drawCtx.fillText(label, midX + 6, (a.y + b.y) / 2);
+        const tw = drawCtx.measureText(label).width;
+        drawCtx.fillStyle = "rgba(11, 15, 25, 0.88)";
+        drawCtx.fillRect(midX - tw / 2 - 6, midY - 10, tw + 12, 20);
+        drawCtx.fillStyle = color;
+        drawCtx.fillText(label, midX - tw / 2, midY + 4);
+
+        if (isSelected) { drawHandle(a.x, a.y, d.locked); drawHandle(b.x, b.y, d.locked); }
       } else if (d.type === "brush" && d.points.length > 1) {
-        drawCtx.strokeStyle = "#facc15";
+        drawCtx.strokeStyle = d.color || "#facc15";
         const first = timePriceToXY(d.points[0]);
-        if (!first) return;
+        if (!first) { drawCtx.restore(); return; }
         drawCtx.moveTo(first.x, first.y);
         for (let i = 1; i < d.points.length; i++) {
           const p = timePriceToXY(d.points[i]);
@@ -645,7 +1032,7 @@
       } else if (d.type === "fib") {
         const a = timePriceToXY(d.p1);
         const b = timePriceToXY(d.p2);
-        if (!a || !b) return;
+        if (!a || !b) { drawCtx.restore(); return; }
         const levels = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
         const minX = Math.min(a.x, b.x);
         const maxX = Math.max(Math.max(a.x, b.x), minX + 140);
@@ -663,10 +1050,13 @@
           drawCtx.moveTo(minX, y);
           drawCtx.lineTo(maxX, y);
           drawCtx.stroke();
+          drawCtx.setLineDash([]);
           drawCtx.fillStyle = color;
           drawCtx.fillText(`${lvl} (${priceVal.toFixed(2)})`, minX + 4, y - 4);
         });
+        if (isSelected) { drawHandle(a.x, a.y, d.locked); drawHandle(b.x, b.y, d.locked); }
       }
+      drawCtx.restore();
     });
   }
 
@@ -758,7 +1148,7 @@
     drawCanvas.id = "drawCanvas";
     drawCanvas.width = container.clientWidth;
     drawCanvas.height = container.clientHeight;
-    if (activeDrawTool) drawCanvas.style.pointerEvents = "auto";
+    drawCanvas.style.pointerEvents = "auto";
     container.appendChild(drawCanvas);
     drawCtx = drawCanvas.getContext("2d");
     bindDrawEvents();
@@ -1089,6 +1479,7 @@
     if (!ticker) return;
     currentTicker = ticker.toUpperCase().trim();
     lastSeenPrice = null;
+    loadDrawingsFromStorage(currentTicker);
     document.getElementById("activeTicker").innerText = currentTicker;
     const priceEl = document.getElementById("livePrice");
     priceEl.className = "badge";
