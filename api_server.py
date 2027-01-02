@@ -22,6 +22,36 @@ app.add_middleware(
 FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY", "").strip()
 DEEPL_API_KEY = os.getenv("DEEPL_API_KEY", "").strip()
 
+# قاموس تحويل رموز المؤشرات العالمية والسعودية إلى رموز Yahoo Finance
+INDEX_MAP = {
+    "TASI": "^TASI.SR",
+    "TASI.SR": "^TASI.SR",
+    "MT30": "^MT30.SR",
+    "NOMU": "^NOMU.SR",
+    "SPX": "^GSPC",
+    "SP500": "^GSPC",
+    "S&P500": "^GSPC",
+    "GSPC": "^GSPC",
+    "NDX": "^NDX",
+    "IXIC": "^IXIC",
+    "NASDAQ": "^IXIC",
+    "DJI": "^DJI",
+    "DOW": "^DJI",
+    "RUT": "^RUT",
+    "VIX": "^VIX",
+    "DXY": "DX-Y.NYB",
+    "GOLD": "GC=F",
+    "XAUUSD": "GC=F",
+    "SILVER": "SI=F",
+    "OIL": "CL=F",
+    "WTI": "CL=F",
+    "BRENT": "BZ=F",
+    "BTC": "BTC-USD",
+    "BTCUSD": "BTC-USD",
+    "ETH": "ETH-USD",
+    "ETHUSD": "ETH-USD",
+}
+
 # إعدادات الفريمات الزمنية (250 شمعة لضمان ظهور متوسط 200)
 TF_CONFIG = {
     "1m":  {"period": "2d",  "interval": "1m",  "bars": 250, "resample": None},
@@ -47,11 +77,21 @@ TF_ALIAS = {
 
 
 def is_saudi_ticker(t: str) -> bool:
-    return bool(re.match(r"^\d{4}(\.SR)?$", str(t or "").strip(), re.I))
+    t = str(t or "").strip().upper()
+    if t in ("TASI", "TASI.SR", "^TASI.SR", "MT30", "^MT30.SR", "NOMU", "^NOMU.SR"):
+        return True
+    return bool(re.match(r"^\d{4}(\.SR)?$", t, re.I))
+
+
+def is_index_ticker(t: str) -> bool:
+    t = str(t or "").strip().upper()
+    return t.startswith("^") or t in INDEX_MAP or t.endswith("=F") or t.endswith("-USD") or t.endswith(".NYB")
 
 
 def normalize_ticker(t: str) -> str:
     t = str(t or "").strip().upper()
+    if t in INDEX_MAP:
+        return INDEX_MAP[t]
     if re.match(r"^\d{4}$", t):
         return f"{t}.SR"
     return t
@@ -322,11 +362,13 @@ def api_scanner(signal: str = Query("pre_market"), limit: int = Query(40)):
 def api_candles(ticker: str, tf: str = Query("15m")):
     raw_t = ticker.strip().upper()
     is_saudi = is_saudi_ticker(raw_t)
+    is_index = is_index_ticker(raw_t)
     t = normalize_ticker(raw_t)
 
     tf_key = TF_ALIAS.get(tf.lower().strip(), tf.lower().strip())
     cfg = TF_CONFIG.get(tf_key, TF_CONFIG["15m"])
-    use_prepost = (not is_saudi) and (cfg["interval"] in ("1m", "5m", "15m", "60m"))
+    # المؤشرات والسوق السعودي لا تدعم prepost=True في yfinance
+    use_prepost = (not is_saudi) and (not is_index) and (cfg["interval"] in ("1m", "5m", "15m", "60m"))
 
     try:
         df = yf.download(
@@ -355,8 +397,8 @@ def api_candles(ticker: str, tf: str = Query("15m")):
 
         df = df.tail(cfg["bars"])
 
-        live_p, live_tag = None, ("SAHMK" if is_saudi else "LIVE")
-        if not is_saudi and use_prepost:
+        live_p, live_tag = None, ("INDEX" if is_index else ("SAHMK" if is_saudi else "LIVE"))
+        if not is_saudi and not is_index and use_prepost:
             lp, lt = fetch_true_prepost_price(t)
             if lp is not None:
                 live_p, live_tag = lp, lt
@@ -404,6 +446,7 @@ def api_candles(ticker: str, tf: str = Query("15m")):
 def api_stock_details(ticker: str):
     raw_t = ticker.strip().upper()
     is_saudi = is_saudi_ticker(raw_t)
+    is_index = is_index_ticker(raw_t)
     t = normalize_ticker(raw_t)
 
     news_text = "لا توجد أخبار عاجلة حالياً."
@@ -412,6 +455,17 @@ def api_stock_details(ticker: str):
     splits_line = ""
     sec_summary = "لا توجد إفصاحات حديثة."
     sec_items = []
+
+    # إذا كان الرمز مؤشراً، لا توجد له توصيات محللين أو إفصاحات SEC
+    if is_index:
+        return {
+            "news": f"مؤشر سوق ({t}) - تحليل فني مباشر.",
+            "news_url": "",
+            "short_line": "",
+            "splits_line": "",
+            "sec_summary": "المؤشرات لا تتضمن إفصاحات شركات أو شورت.",
+            "sec_items": [],
+        }
 
     # 1. جلب البيانات من Finnhub للسوق الأمريكي إذا كان المفتاح موجوداً
     if not is_saudi and FINNHUB_API_KEY:
