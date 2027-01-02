@@ -249,6 +249,12 @@
       position: relative;
     }
 
+    /* طبقة تظليل مناطق الدعم والمقاومة الممتدة عرضياً بدون خطوط متقطعة */
+    #zonesCanvas {
+      position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+      pointer-events: none; z-index: 1;
+    }
+
     #cloudCanvas {
       position: absolute; top: 0; left: 0; width: 100%; height: 100%;
       pointer-events: none; z-index: 2;
@@ -427,6 +433,11 @@
   let ema200Series = null;
   let vwapSeries = null;
   let activePriceLines = [];
+
+  let zonesCanvas = null;
+  let zonesCtx = null;
+  let lastShadedZones = [];
+  let lastLivePriceForZones = null;
 
   let cloudCanvas = null;
   let cloudCtx = null;
@@ -1005,6 +1016,45 @@
     return isSaudiTicker(t) ? `${val} ر.س` : `$${val}`;
   }
 
+  /**
+   * رسم المناطق المضللة فقط (بدون خطوط متقطعة) بنفس الامتداد العرضي
+   * تتحول لحظياً (Live) بين الأخضر (دعم) والأحمر (مقاومة) حسب السعر الحالي
+   */
+  function drawShadedZones() {
+    if (!chart || !candleSeries || !zonesCanvas || !zonesCtx) return;
+    const container = document.getElementById("chart");
+    const w = container.clientWidth, h = container.clientHeight;
+    if (zonesCanvas.width !== w || zonesCanvas.height !== h) {
+      zonesCanvas.width = w; zonesCanvas.height = h;
+    }
+    zonesCtx.clearRect(0, 0, w, h);
+    if (!lastShadedZones.length || lastLivePriceForZones === null) return;
+
+    const bandRatio = 0.0025; // سُمك المنطقة المضللة (0.25% من سعر المستوى)
+    lastShadedZones.forEach(z => {
+      const price = Number(z.price);
+      if (!Number.isFinite(price) || price <= 0) return;
+
+      const topY = candleSeries.priceToCoordinate(price * (1 + bandRatio));
+      const botY = candleSeries.priceToCoordinate(price * (1 - bandRatio));
+      if (topY === null || botY === null) return;
+
+      // التحول اللحظي (Live):
+      // إذا السعر الحالي >= المستوى => دعم (أخضر)
+      // إذا السعر الحالي < المستوى  => مقاومة/هدف (أحمر)
+      const isSupport = lastLivePriceForZones >= price;
+      const fillColor = isSupport
+        ? "rgba(34, 197, 94, 0.16)"   // أخضر شفاف
+        : "rgba(239, 68, 68, 0.16)";  // أحمر شفاف
+
+      const y = Math.min(topY, botY);
+      const bandH = Math.max(Math.abs(botY - topY), 6);
+
+      zonesCtx.fillStyle = fillColor;
+      zonesCtx.fillRect(0, y, w, bandH);
+    });
+  }
+
   function drawCloud() {
     if (!chart || !candleSeries || !cloudCanvas || !cloudCtx) return;
     const container = document.getElementById("chart");
@@ -1051,6 +1101,12 @@
       crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
     });
 
+    zonesCanvas = document.createElement("canvas");
+    zonesCanvas.id = "zonesCanvas";
+    zonesCanvas.width = container.clientWidth; zonesCanvas.height = container.clientHeight;
+    container.appendChild(zonesCanvas);
+    zonesCtx = zonesCanvas.getContext("2d");
+
     cloudCanvas = document.createElement("canvas");
     cloudCanvas.id = "cloudCanvas";
     cloudCanvas.width = container.clientWidth; cloudCanvas.height = container.clientHeight;
@@ -1081,8 +1137,8 @@
     ema200Series = chart.addLineSeries({ color: "rgba(168, 85, 247, 0.65)", lineWidth: 1.3, lineVisible: false, priceLineVisible: false, lastValueVisible: !USE_LEFT_LABELS, title: "200" });
     vwapSeries = chart.addLineSeries({ color: "rgba(56, 189, 248, 0.65)", lineWidth: 1.2, lineStyle: LightweightCharts.LineStyle.Dashed, lineVisible: false, priceLineVisible: false, lastValueVisible: !USE_LEFT_LABELS, title: "VWAP" });
 
-    chart.timeScale().subscribeVisibleTimeRangeChange(() => { drawCloud(); renderDrawings(); });
-    chart.timeScale().subscribeVisibleLogicalRangeChange(() => { drawCloud(); renderDrawings(); });
+    chart.timeScale().subscribeVisibleTimeRangeChange(() => { drawShadedZones(); drawCloud(); renderDrawings(); });
+    chart.timeScale().subscribeVisibleLogicalRangeChange(() => { drawShadedZones(); drawCloud(); renderDrawings(); });
   }
 
   function clearPriceLines() {
@@ -1096,6 +1152,7 @@
     const p = Number(price);
     const ln = candleSeries.createPriceLine({
       price: p, color, lineWidth, lineStyle,
+      lineVisible: false, // إزالة الخطوط المتقطعة والإبقاء على التظليل والملصق الجانبي فقط
       axisLabelVisible: !USE_LEFT_LABELS,
       title: USE_LEFT_LABELS ? `${titleText} ${p.toFixed(2)}` : titleText,
     });
@@ -1150,7 +1207,7 @@
     for (let i = 0; i < candles.length; i++) {
       const c = candles[i], v = Number(c.volume || 0);
       cumPV += ((c.high + c.low + c.close) / 3) * v; cumV += v;
-      if (cumV > 0) out.push({ time: c.time, value: Number((cumPV / cumV).toFixed(4)) });
+      if (cumV > 0) out.push({ time: candles[i].time, value: Number((cumPV / cumV).toFixed(4)) });
     }
     return out;
   }
@@ -1203,7 +1260,7 @@
     const candles = data.candles || [];
     if (candles.length < 5) return;
 
-    const lastClose = Number(candles[candles.length - 1].close);
+    const lastClose = Number(data.close !== undefined ? data.close : candles[candles.length - 1].close);
     const atr = calcATR(candles, 14) || lastClose * 0.015;
 
     const ema8 = calcEMA(candles, 8), ema21 = calcEMA(candles, 21);
@@ -1239,17 +1296,30 @@
 
     clearPriceLines();
 
-    // ألوان شفافة ومريحة للعين لخطوط المستويات
-    (data.resistances || []).forEach((r, i) => addLevelLine(r, `R${i + 1}`, "rgba(239, 68, 68, 0.55)", 2, 1));
-    (data.supports || []).forEach((s, i) => addLevelLine(s, `S${i + 1}`, "rgba(34, 197, 94, 0.55)", 2, 1));
+    // تجميع كل المستويات لتظليلها ديناميكياً (أخضر للدعم / أحمر للمقاومة) بدون خطوط متقطعة
+    const zones = [];
+    const registerLevel = (price, label) => {
+      if (price === null || price === undefined || isNaN(price)) return;
+      const p = Number(price);
+      const isSupport = lastClose >= p;
+      const badgeColor = isSupport ? "rgba(34, 197, 94, 0.85)" : "rgba(239, 68, 68, 0.85)";
+      addLevelLine(p, label, badgeColor, 0, 1);
+      zones.push({ price: p, label });
+    };
 
-    addLevelLine(finalStop, "وقف أساسي", "rgba(220, 38, 38, 0.65)", 0, 1.5);
-    addLevelLine(liveStop, "وقف متحرك", "rgba(249, 115, 22, 0.65)", 1, 1.5);
+    (data.resistances || []).forEach((r, i) => registerLevel(r, `R${i + 1}`));
+    (data.supports || []).forEach((s, i) => registerLevel(s, `S${i + 1}`));
+
+    registerLevel(finalStop, "وقف أساسي");
+    registerLevel(liveStop, "وقف متحرك");
 
     [tp1, tp2, tp3].forEach((lvl, idx) => {
-      const broken = lastClose > lvl;
-      addLevelLine(lvl, broken ? `دعم ${idx + 1}` : `TP${idx + 1}`, broken ? "rgba(8, 153, 129, 0.58)" : "rgba(34, 197, 94, 0.52)", idx === 2 ? 3 : 2, 1);
+      const broken = lastClose >= lvl;
+      registerLevel(lvl, broken ? `دعم ${idx + 1}` : `TP${idx + 1}`);
     });
+
+    lastShadedZones = zones;
+    lastLivePriceForZones = lastClose;
 
     let score = 0;
     if (data.triple_power && data.triple_power.m && data.triple_power.m.pos) score += 2;
@@ -1265,14 +1335,14 @@
     else { confEl.className = "badge wait"; confEl.innerText = `انتظار (${score}/9)`; }
 
     updateTriplePowerUI(data.triple_power);
-    requestAnimationFrame(() => { drawCloud(); renderDrawings(); });
+    requestAnimationFrame(() => { drawShadedZones(); drawCloud(); renderDrawings(); });
   }
 
   window.addEventListener("resize", () => {
     if (chart) {
       const container = document.getElementById("chart");
       chart.applyOptions({ width: container.clientWidth, height: container.clientHeight });
-      drawCloud(); renderDrawings();
+      drawShadedZones(); drawCloud(); renderDrawings();
     }
   });
 
@@ -1336,7 +1406,7 @@
       updateLivePriceBadge(data.close, data.live_tag);
       document.getElementById("rsiBadge").innerText = `RSI: ${data.rsi}`;
       chart.timeScale().fitContent();
-      setTimeout(() => { drawCloud(); renderDrawings(); }, 80);
+      setTimeout(() => { drawShadedZones(); drawCloud(); renderDrawings(); }, 80);
     } catch (e) { console.log("Candles load error:", e); }
   }
 
