@@ -292,13 +292,14 @@
       z-index: 2;
     }
 
+    /* pointer-events: none افتراضياً حتى يتحرك الشارت بحرية تامة */
     #drawCanvas {
       position: absolute;
       top: 0;
       left: 0;
       width: 100%;
       height: 100%;
-      pointer-events: auto;
+      pointer-events: none;
       z-index: 4;
       touch-action: none;
     }
@@ -558,6 +559,7 @@
     if (!isHidden) {
       activeDrawTool = null;
       selectedDrawingIdx = -1;
+      if (drawCanvas) drawCanvas.style.pointerEvents = "none";
       document.querySelectorAll("#drawToolbar button").forEach(b => b.classList.remove("tool-active"));
       updateStyleBarUI();
       renderDrawings();
@@ -573,6 +575,9 @@
       selectedDrawingIdx = -1;
       document.querySelectorAll("#drawToolbar button").forEach(b => b.classList.remove("tool-active"));
       if (btn) btn.classList.add("tool-active");
+    }
+    if (drawCanvas) {
+      drawCanvas.style.pointerEvents = activeDrawTool ? "auto" : "none";
     }
     updateStyleBarUI();
     renderDrawings();
@@ -769,41 +774,44 @@
 
   function bindDrawEvents() {
     if (!drawCanvas) return;
-    drawCanvas.style.pointerEvents = "auto";
+    const container = document.getElementById("chart");
 
-    const onDown = (e) => {
-      const pt = pointToTimePrice(e);
-
-      // 1. إذا لم تكن هناك أداة مفعّلة -> تحديد/سحب رسم موجود
-      if (!activeDrawTool) {
-        const hit = hitTestDrawing(pt.x, pt.y);
-        if (hit) {
-          e.preventDefault();
-          selectedDrawingIdx = hit.idx;
-          const d = userDrawings[hit.idx];
-          updateStyleBarUI();
-          if (d.locked) {
-            isDrawing = false;
-            dragMode = null;
-            renderDrawings();
-            return;
-          }
+    // استماع ذكي على حاوية الشارت: لا يعطّل حركة الشارت أبداً إلا عند لمس رسم موجود أو تفعيل أداة
+    const smartHitCheck = (e) => {
+      if (activeDrawTool || isDrawing) return;
+      const rect = drawCanvas.getBoundingClientRect();
+      const src = (e.touches && e.touches[0]) ? e.touches[0] : e;
+      const x = src.clientX - rect.left;
+      const y = src.clientY - rect.top;
+      const hit = hitTestDrawing(x, y);
+      if (hit) {
+        selectedDrawingIdx = hit.idx;
+        const d = userDrawings[hit.idx];
+        updateStyleBarUI();
+        if (!d.locked) {
           pushUndo();
           dragMode = hit.mode;
-          dragStartPt = pt;
+          dragStartPt = pointToTimePrice(e);
           dragStartOrig = JSON.parse(JSON.stringify(d));
           isDrawing = true;
-          renderDrawings();
-        } else {
-          selectedDrawingIdx = -1;
-          dragMode = null;
-          updateStyleBarUI();
-          renderDrawings();
+          drawCanvas.style.pointerEvents = "auto";
+          e.preventDefault();
+          e.stopPropagation();
         }
-        return;
+        renderDrawings();
+      } else if (selectedDrawingIdx >= 0) {
+        selectedDrawingIdx = -1;
+        updateStyleBarUI();
+        renderDrawings();
       }
+    };
 
-      // 2. رسم جديد
+    container.addEventListener("mousedown", smartHitCheck, true);
+    container.addEventListener("touchstart", smartHitCheck, { capture: true, passive: false });
+
+    const onDown = (e) => {
+      if (!activeDrawTool) return;
+      const pt = pointToTimePrice(e);
       e.preventDefault();
       pushUndo();
       isDrawing = true;
@@ -815,6 +823,7 @@
         isDrawing = false;
         dragMode = null;
         activeDrawTool = null;
+        drawCanvas.style.pointerEvents = "none";
         document.querySelectorAll("#drawToolbar button").forEach(b => b.classList.remove("tool-active"));
         saveDrawingsToStorage();
         updateStyleBarUI();
@@ -882,6 +891,8 @@
         activeDrawTool = null;
         document.querySelectorAll("#drawToolbar button").forEach(b => b.classList.remove("tool-active"));
       }
+      // إعادة الشارت للتحريك الحر فور الانتهاء
+      if (!activeDrawTool) drawCanvas.style.pointerEvents = "none";
       saveDrawingsToStorage();
       updateStyleBarUI();
       dragMode = null;
@@ -892,7 +903,7 @@
     };
 
     drawCanvas.addEventListener("mousedown", onDown);
-    drawCanvas.addEventListener("mousemove", onMove);
+    window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
     drawCanvas.addEventListener("touchstart", onDown, { passive: false });
     drawCanvas.addEventListener("touchmove", onMove, { passive: false });
@@ -1148,7 +1159,7 @@
     drawCanvas.id = "drawCanvas";
     drawCanvas.width = container.clientWidth;
     drawCanvas.height = container.clientHeight;
-    drawCanvas.style.pointerEvents = "auto";
+    drawCanvas.style.pointerEvents = activeDrawTool ? "auto" : "none";
     container.appendChild(drawCanvas);
     drawCtx = drawCanvas.getContext("2d");
     bindDrawEvents();
