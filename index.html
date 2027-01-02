@@ -1171,6 +1171,32 @@
     el.innerText = `${fmtPrice(p, currentTicker)} ${tag ? '[' + tag + ']' : ''}`;
   }
 
+  function updateRsiBadge(rsi, rsiSma) {
+    const el = document.getElementById("rsiBadge");
+    if (!el) return;
+    if (rsi === null || rsi === undefined) {
+      el.className = "badge";
+      el.style.color = "";
+      el.style.borderColor = "";
+      el.style.background = "";
+      el.innerText = "RSI: --";
+      return;
+    }
+    const hasSma = rsiSma !== null && rsiSma !== undefined;
+    const isBull = hasSma ? Number(rsi) >= Number(rsiSma) : Number(rsi) >= 50;
+    el.className = isBull ? "badge ok" : "badge";
+    if (!isBull) {
+      el.style.color = "rgba(252, 165, 165, 0.92)";
+      el.style.borderColor = "rgba(239, 68, 68, 0.35)";
+      el.style.background = "rgba(239, 68, 68, 0.12)";
+    } else {
+      el.style.color = "";
+      el.style.borderColor = "";
+      el.style.background = "";
+    }
+    el.innerText = `RSI: ${Number(rsi).toFixed(2)}`;
+  }
+
   function updateTriplePowerUI(tp) {
     const map = [
       { id: "tpM", label: "شهري", item: tp && tp.m },
@@ -1207,7 +1233,7 @@
     for (let i = 0; i < candles.length; i++) {
       const c = candles[i], v = Number(c.volume || 0);
       cumPV += ((c.high + c.low + c.close) / 3) * v; cumV += v;
-      if (cumV > 0) out.push({ time: candles[i].time, value: Number((cumPV / cumV).toFixed(4)) });
+      if (cumV > 0) out.push({ time: c.time, value: Number((cumPV / cumV).toFixed(4)) });
     }
     return out;
   }
@@ -1384,7 +1410,7 @@
     document.getElementById("activeTicker").innerText = currentTicker;
     const priceEl = document.getElementById("livePrice");
     priceEl.className = "badge"; priceEl.innerText = "--";
-    document.getElementById("rsiBadge").innerText = "RSI: --";
+    updateRsiBadge(null, null);
     updateTriplePowerUI(null);
     loadCandles(); loadDetails(); startLiveUpdates();
   }
@@ -1404,7 +1430,7 @@
       if (data.error || requestedTicker !== currentTicker || requestedTF !== currentTF) return;
       initChart(); applyPlanProOverlay(data);
       updateLivePriceBadge(data.close, data.live_tag);
-      document.getElementById("rsiBadge").innerText = `RSI: ${data.rsi}`;
+      updateRsiBadge(data.rsi, data.rsi_sma);
       chart.timeScale().fitContent();
       setTimeout(() => { drawShadedZones(); drawCloud(); renderDrawings(); }, 80);
     } catch (e) { console.log("Candles load error:", e); }
@@ -1445,7 +1471,7 @@
         if (requestedTicker !== currentTicker || requestedTF !== currentTF) return;
         applyPlanProOverlay(data);
         updateLivePriceBadge(data.close, data.live_tag);
-        document.getElementById("rsiBadge").innerText = `RSI: ${data.rsi}`;
+        updateRsiBadge(data.rsi, data.rsi_sma);
       } catch (e) { console.log("Live update error:", e); }
     }, 5000);
   }
