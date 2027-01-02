@@ -162,19 +162,50 @@ def translate_to_ar(text: str) -> str:
     return text
 
 
-def calc_rsi(series: pd.Series, period: int = 14) -> float:
+def calc_rsi_with_sma(series: pd.Series, period: int = 14, ma_period: int = 14):
+    """حساب RSI 14 بطريقة Wilder's RMA المطابقة لـ TradingView و Webull مع متوسطه SMA 14."""
     try:
-        if len(series) < period + 1:
-            return 50.0
-        delta = series.diff()
-        gain = delta.clip(lower=0).rolling(window=period).mean()
-        loss = (-delta.clip(upper=0)).rolling(window=period).mean()
-        rs = gain / loss.replace(0, float("nan"))
-        rsi = 100 - (100 / (1 + rs))
-        val = rsi.iloc[-1]
-        return round(float(val), 1) if pd.notna(val) else 50.0
+        closes = pd.Series(series).dropna().astype(float)
+        if len(closes) < period + 1:
+            return 50.0, 50.0
+
+        delta = closes.diff().dropna().to_numpy()
+        gains = [d if d > 0 else 0.0 for d in delta]
+        losses = [-d if d < 0 else 0.0 for d in delta]
+
+        # التهيئة الأولى: متوسط بسيط (SMA) لأول 14 تغيراً (مطابق لـ ta.rma في TradingView)
+        avg_gain = sum(gains[:period]) / period
+        avg_loss = sum(losses[:period]) / period
+
+        rsi_values = []
+        if avg_loss == 0:
+            rsi_values.append(100.0 if avg_gain > 0 else 50.0)
+        else:
+            rsi_values.append(100.0 - (100.0 / (1.0 + (avg_gain / avg_loss))))
+
+        # التنعيم التدريجي بطريقة وايلدر لباقي الشموع
+        for i in range(period, len(gains)):
+            avg_gain = (avg_gain * (period - 1) + gains[i]) / period
+            avg_loss = (avg_loss * (period - 1) + losses[i]) / period
+            if avg_loss == 0:
+                rsi_values.append(100.0 if avg_gain > 0 else 50.0)
+            else:
+                rsi_values.append(100.0 - (100.0 / (1.0 + (avg_gain / avg_loss))))
+
+        rsi_val = rsi_values[-1]
+        rsi_sma = (
+            sum(rsi_values[-ma_period:]) / ma_period
+            if len(rsi_values) >= ma_period
+            else sum(rsi_values) / len(rsi_values)
+        )
+        return round(float(rsi_val), 2), round(float(rsi_sma), 2)
     except Exception:
-        return 50.0
+        return 50.0, 50.0
+
+
+def calc_rsi(series: pd.Series, period: int = 14) -> float:
+    rsi_val, _ = calc_rsi_with_sma(series, period=period, ma_period=14)
+    return rsi_val
 
 
 def fetch_true_prepost_price(ticker: str):
@@ -395,6 +426,9 @@ def api_candles(ticker: str, tf: str = Query("15m")):
                 "Volume": "sum",
             }).dropna(subset=["Open", "High", "Low", "Close"])
 
+        # حساب RSI 14 ومتوسطه SMA 14 على كامل البيانات قبل القصّ لرفع الدقة
+        rsi_val, rsi_sma_val = calc_rsi_with_sma(df["Close"], period=14, ma_period=14)
+
         df = df.tail(cfg["bars"])
 
         live_p, live_tag = None, ("INDEX" if is_index else ("SAHMK" if is_saudi else "LIVE"))
@@ -419,8 +453,6 @@ def api_candles(ticker: str, tf: str = Query("15m")):
         if live_p is not None:
             last_close = live_p
 
-        rsi_val = calc_rsi(df["Close"])
-
         recent_high = float(df["High"].tail(30).max())
         recent_low = float(df["Low"].tail(30).min())
         rng = recent_high - recent_low
@@ -433,6 +465,7 @@ def api_candles(ticker: str, tf: str = Query("15m")):
             "close": last_close,
             "live_tag": live_tag,
             "rsi": rsi_val,
+            "rsi_sma": rsi_sma_val,
             "candles": candles,
             "resistances": resistances,
             "supports": supports,
