@@ -249,7 +249,7 @@
       position: relative;
     }
 
-    /* طبقة تظليل مناطق الدعم والمقاومة خلف الأرقام فقط بدون خطوط متقطعة */
+    /* طبقة تظليل مناطق الدعم والمقاومة ممتدة عرضياً وتتوقف قبل عمود الأرقام */
     #zonesCanvas {
       position: absolute; top: 0; left: 0; width: 100%; height: 100%;
       pointer-events: none; z-index: 1;
@@ -1017,8 +1017,8 @@
   }
 
   /**
-   * رسم المناطق المضللة خلف الأرقام فقط (الجهة اليمنى) حتى تبقى الشموع واضحة
-   * تتحول لحظياً (Live) بين الأخضر (دعم) والأحمر (مقاومة) حسب السعر الحالي
+   * رسم مناطق العرض والطلب ممتدة عرضياً خلف الشموع
+   * وتتوقف بدقة قبل عمود الأرقام على اليمين حتى لا تطمس الأرقام أو الملصقات
    */
   function drawShadedZones() {
     if (!chart || !candleSeries || !zonesCanvas || !zonesCtx) return;
@@ -1030,8 +1030,9 @@
     zonesCtx.clearRect(0, 0, w, h);
     if (!lastShadedZones.length || lastLivePriceForZones === null) return;
 
-    const bandRatio = 0.0025; // سُمك المنطقة المضللة (0.25% من سعر المستوى)
-    const zoneW = Math.min(72, w); // عرض منطقة الأرقام فقط على اليمين
+    const bandRatio = 0.0012; // نحيف وواضح على جميع الفريمات
+    const axisW = (chart.priceScale("right") && chart.priceScale("right").width()) || 68;
+    const drawW = Math.max(0, w - axisW); // يتوقف قبل عمود الأرقام فلا يغطيه أبداً
 
     lastShadedZones.forEach(z => {
       const price = Number(z.price);
@@ -1042,18 +1043,18 @@
       if (topY === null || botY === null) return;
 
       // التحول اللحظي (Live):
-      // إذا السعر الحالي >= المستوى => دعم (أخضر)
-      // إذا السعر الحالي < المستوى  => مقاومة/هدف (أحمر)
+      // إذا السعر الحالي >= المستوى => طلب/دعم (أخضر)
+      // إذا السعر الحالي < المستوى  => عرض/مقاومة (أحمر)
       const isSupport = lastLivePriceForZones >= price;
       const fillColor = isSupport
-        ? "rgba(34, 197, 94, 0.16)"   // أخضر شفاف
-        : "rgba(239, 68, 68, 0.16)";  // أحمر شفاف
+        ? "rgba(34, 197, 94, 0.14)"   // طلب (أخضر خفيف)
+        : "rgba(239, 68, 68, 0.14)";  // عرض (أحمر خفيف)
 
       const y = Math.min(topY, botY);
-      const bandH = Math.max(Math.abs(botY - topY), 6);
+      const bandH = Math.max(Math.abs(botY - topY), 5);
 
       zonesCtx.fillStyle = fillColor;
-      zonesCtx.fillRect(w - zoneW, y, zoneW, bandH);
+      zonesCtx.fillRect(0, y, drawW, bandH);
     });
   }
 
@@ -1324,7 +1325,7 @@
 
     clearPriceLines();
 
-    // تجميع كل المستويات لتظليلها ديناميكياً (أخضر للدعم / أحمر للمقاومة) خلف الأرقام فقط
+    // تجميع كل المستويات لتظليلها ديناميكياً (أخضر للدعم / أحمر للمقاومة) مع إيقافها قبل عمود الأرقام
     const zones = [];
     const registerLevel = (price, label) => {
       if (price === null || price === undefined || isNaN(price)) return;
