@@ -9,28 +9,30 @@
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
     body { background: #0b0f19; color: #e5e7eb; min-height: 100vh; display: flex; flex-direction: column; }
     header {
-      background: #111827; border-bottom: 1px solid #1f2937; padding: 8px 14px;
-      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      background: #111827; border-bottom: 1px solid #1f2937; padding: 6px 12px;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
     }
-    .brand { font-size: 16px; font-weight: bold; color: #f97316; display: flex; align-items: center; gap: 6px; }
+    .brand { font-size: 15px; font-weight: bold; color: #f97316; display: flex; align-items: center; gap: 6px; }
     .search-box { display: flex; gap: 6px; align-items: center; }
     input {
-      background: #1f2937; border: 1px solid #374151; color: #fff;
-      padding: 6px 10px; border-radius: 6px; outline: none; width: 130px; text-transform: uppercase;
+      background: rgba(31, 41, 55, 0.7); border: 1px solid rgba(75, 85, 99, 0.45); color: #e5e7eb;
+      padding: 4px 8px; border-radius: 6px; outline: none; width: 115px; font-size: 11px; text-transform: uppercase;
     }
     button {
-      background: #1f2937; color: #d1d5db; border: 1px solid #374151;
-      padding: 5px 10px; border-radius: 6px; cursor: pointer; font-size: 12px;
+      background: rgba(31, 41, 55, 0.55); color: #cbd5e1; border: 1px solid rgba(75, 85, 99, 0.4);
+      padding: 4px 9px; border-radius: 6px; cursor: pointer; font-size: 11px; transition: all 0.15s ease;
     }
-    button:hover, button.active { background: #f97316; color: #fff; border-color: #f97316; }
+    button:hover, button.active {
+      background: rgba(249, 115, 22, 0.25); color: #fdba74; border-color: rgba(249, 115, 22, 0.65);
+    }
 
     /* زر النجمة الذهبي */
     #drawToggleBtn {
-      background: #161b26;
-      border: 1.5px solid #2b313f;
+      background: rgba(22, 27, 38, 0.8);
+      border: 1px solid rgba(245, 158, 11, 0.35);
       color: #f59e0b;
-      padding: 4px 8px;
-      border-radius: 8px;
+      padding: 3px 7px;
+      border-radius: 7px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -38,7 +40,7 @@
     }
     #drawToggleBtn:hover {
       border-color: #f59e0b;
-      background: #1e2534;
+      background: rgba(30, 37, 52, 0.9);
     }
     #drawToggleBtn.active {
       background: rgba(245, 158, 11, 0.18);
@@ -50,15 +52,16 @@
     #drawToolbar {
       display: none;
       position: fixed;
-      top: 110px;
-      left: 16px;
+      top: 105px;
+      left: 14px;
       z-index: 9999;
-      background: #161b26;
-      border: 1px solid #2b313f;
-      padding: 5px 8px;
-      border-radius: 12px;
-      box-shadow: 0 8px 24px rgba(0,0,0,0.6);
-      gap: 4px;
+      background: rgba(22, 27, 38, 0.94);
+      backdrop-filter: blur(8px);
+      border: 1px solid rgba(55, 65, 81, 0.65);
+      padding: 4px 7px;
+      border-radius: 10px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.55);
+      gap: 3px;
       align-items: center;
       user-select: none;
       max-width: calc(100vw - 24px);
@@ -69,7 +72,7 @@
     .tv-drag-handle {
       cursor: grab;
       color: #6b7280;
-      padding: 4px;
+      padding: 3px;
       display: flex;
       align-items: center;
       border-left: 1px solid #2b313f;
@@ -79,246 +82,199 @@
     .tv-drag-handle:active { cursor: grabbing; }
     #drawToolbar button {
       background: transparent;
-      color: #d1d5db;
+      color: #cbd5e1;
       border: none;
-      width: 32px;
-      height: 32px;
-      border-radius: 7px;
+      width: 30px;
+      height: 30px;
+      border-radius: 6px;
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 0;
       flex-shrink: 0;
-      transition: all 0.15s ease;
     }
-    #drawToolbar button:hover {
-      background: #252d3d;
-      color: #ffffff;
-    }
-    #drawToolbar button.tool-active {
-      background: rgba(249, 115, 22, 0.22);
-      color: #f97316;
-    }
+    #drawToolbar button:hover { background: rgba(37, 45, 61, 0.85); color: #fff; }
+    #drawToolbar button.tool-active { background: rgba(249, 115, 22, 0.2); color: #fb923c; }
     #drawToolbar button svg {
-      width: 19px;
-      height: 19px;
-      stroke: currentColor;
-      stroke-width: 1.8;
-      fill: none;
-      stroke-linecap: round;
-      stroke-linejoin: round;
+      width: 17px; height: 17px; stroke: currentColor; stroke-width: 1.75; fill: none;
+      stroke-linecap: round; stroke-linejoin: round;
     }
     #drawToolbar button.clear-btn {
-      background: rgba(239, 68, 68, 0.15);
-      color: #ef4444;
-      width: auto;
-      padding: 0 8px;
-      font-size: 11px;
-      font-weight: bold;
-      margin-right: 4px;
+      background: rgba(239, 68, 68, 0.14); color: #f87171;
+      width: auto; padding: 0 7px; font-size: 10px; font-weight: bold; margin-right: 3px;
     }
-    #drawToolbar button.clear-btn:hover {
-      background: #ef4444;
-      color: #fff;
-    }
+    #drawToolbar button.clear-btn:hover { background: rgba(239, 68, 68, 0.35); color: #fff; }
 
-    /* شريط خصائص الرسم المحدد (مثل TradingView) */
+    /* شريط خصائص الرسم المحدد */
     #drawStyleBar {
       display: none;
       position: fixed;
-      top: 158px;
-      left: 16px;
+      top: 150px;
+      left: 14px;
       z-index: 9998;
-      background: #161b26;
-      border: 1px solid #374151;
-      padding: 5px 8px;
-      border-radius: 10px;
-      box-shadow: 0 6px 20px rgba(0,0,0,0.65);
-      gap: 6px;
+      background: rgba(22, 27, 38, 0.94);
+      backdrop-filter: blur(8px);
+      border: 1px solid rgba(55, 65, 81, 0.65);
+      padding: 4px 7px;
+      border-radius: 9px;
+      box-shadow: 0 6px 18px rgba(0,0,0,0.6);
+      gap: 5px;
       align-items: center;
       max-width: calc(100vw - 24px);
       overflow-x: auto;
       scrollbar-width: none;
     }
     #drawStyleBar::-webkit-scrollbar { display: none; }
-    .ds-sep {
-      width: 1px;
-      height: 18px;
-      background: #2b313f;
-      flex-shrink: 0;
-    }
+    .ds-sep { width: 1px; height: 16px; background: rgba(55, 65, 81, 0.7); flex-shrink: 0; }
     .color-dot {
-      width: 18px;
-      height: 18px;
-      border-radius: 50%;
-      border: 2px solid transparent;
-      cursor: pointer;
-      flex-shrink: 0;
-      padding: 0;
+      width: 16px; height: 16px; border-radius: 50%; border: 2px solid transparent;
+      cursor: pointer; flex-shrink: 0; padding: 0;
     }
-    .color-dot.selected {
-      border-color: #ffffff;
-      transform: scale(1.15);
-    }
+    .color-dot.selected { border-color: #ffffff; transform: scale(1.15); }
     #drawStyleBar .ds-btn {
-      background: #1f2937;
-      border: 1px solid #374151;
-      color: #e5e7eb;
-      padding: 3px 7px;
-      border-radius: 6px;
-      font-size: 11px;
-      flex-shrink: 0;
-      white-space: nowrap;
+      background: rgba(31, 41, 55, 0.65); border: 1px solid rgba(75, 85, 99, 0.45);
+      color: #cbd5e1; padding: 2px 6px; border-radius: 5px; font-size: 10px;
+      flex-shrink: 0; white-space: nowrap;
     }
-    #drawStyleBar .ds-btn.active {
-      background: #f97316;
-      border-color: #f97316;
-      color: #fff;
-    }
-    #drawStyleBar .ds-btn.danger {
-      background: rgba(239, 68, 68, 0.15);
-      border-color: rgba(239, 68, 68, 0.4);
-      color: #f87171;
-    }
-    #drawStyleBar .ds-btn.danger:hover {
-      background: #ef4444;
-      color: #fff;
-    }
+    #drawStyleBar .ds-btn.active { background: rgba(249, 115, 22, 0.25); border-color: #f97316; color: #fdba74; }
+    #drawStyleBar .ds-btn.danger { background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.35); color: #f87171; }
+    #drawStyleBar .ds-btn.danger:hover { background: rgba(239, 68, 68, 0.4); color: #fff; }
 
-    .layout { display: grid; grid-template-columns: 260px 1fr; flex: 1; min-height: 0; }
+    .layout { display: grid; grid-template-columns: 245px 1fr; flex: 1; min-height: 0; }
     aside { background: #111827; border-left: 1px solid #1f2937; display: flex; flex-direction: column; overflow: hidden; }
-    .sig-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px; border-bottom: 1px solid #1f2937; }
-    .sig-tabs button { flex: 1; min-width: 72px; padding: 5px 4px; font-size: 11px; }
-    .stock-list { flex: 1; overflow-y: auto; padding: 6px; max-height: calc(100vh - 110px); }
+    .sig-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 5px; border-bottom: 1px solid #1f2937; }
+    .sig-tabs button { flex: 1; min-width: 68px; padding: 4px 4px; font-size: 10px; }
+    .stock-list { flex: 1; overflow-y: auto; padding: 5px; max-height: calc(100vh - 105px); }
+
+    /* بطاقات الأسهم - أصغر وأهدأ وشفافة */
     .stock-item {
-      background: #1f2937; border-radius: 8px; padding: 8px 10px; margin-bottom: 6px;
-      cursor: pointer; display: flex; justify-content: space-between; align-items: center;
-      border: 1px solid transparent;
-    }
-    .stock-item:hover { border-color: #f97316; }
-    .stock-item .sym { font-weight: bold; font-size: 14px; color: #fff; }
-    .stock-item .chg { font-weight: bold; font-size: 12px; color: #22c55e; direction: ltr; }
-    .stock-item .chg.neg { color: #ef4444; }
-
-    main { display: flex; flex-direction: column; padding: 10px; gap: 8px; min-width: 0; }
-    .chart-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; }
-
-    /* شريط الفريمات على سطر واحد متحرك أفقياً */
-    .tf-buttons {
+      background: rgba(31, 41, 55, 0.42);
+      border: 1px solid rgba(75, 85, 99, 0.28);
+      border-radius: 7px;
+      padding: 6px 9px;
+      margin-bottom: 5px;
+      cursor: pointer;
       display: flex;
-      gap: 4px;
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      -webkit-overflow-scrolling: touch;
-      scrollbar-width: none;
-      max-width: 100%;
-      padding-bottom: 2px;
+      justify-content: space-between;
+      align-items: center;
+      transition: all 0.15s ease;
+    }
+    .stock-item:hover {
+      background: rgba(31, 41, 55, 0.72);
+      border-color: rgba(249, 115, 22, 0.45);
+    }
+    .stock-item .sym { font-weight: 700; font-size: 12px; color: #e2e8f0; }
+    .stock-item .price-sub { font-size: 10px; color: #94a3b8; }
+    .stock-item .chg { font-weight: 600; font-size: 11px; color: rgba(74, 222, 128, 0.88); direction: ltr; }
+    .stock-item .chg.neg { color: rgba(248, 113, 113, 0.88); }
+
+    main { display: flex; flex-direction: column; padding: 8px 10px; gap: 6px; min-width: 0; }
+    .chart-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 5px; }
+
+    /* شريط الفريمات على سطر واحد */
+    .tf-buttons {
+      display: flex; gap: 4px; flex-wrap: nowrap; overflow-x: auto;
+      -webkit-overflow-scrolling: touch; scrollbar-width: none; max-width: 100%; padding-bottom: 2px;
     }
     .tf-buttons::-webkit-scrollbar { display: none; }
-    .tf-buttons button {
-      flex: 0 0 auto;
-      white-space: nowrap;
-      padding: 5px 10px;
+    .tf-buttons button { flex: 0 0 auto; white-space: nowrap; padding: 3px 8px; font-size: 10px; }
+
+    /* الشارات العلوية - مدمجة وشفافة ومريحة للعين */
+    .badge {
+      background: rgba(31, 41, 55, 0.48);
+      border: 1px solid rgba(100, 116, 139, 0.35);
+      padding: 2px 7px;
+      border-radius: 5px;
+      font-size: 10.5px;
+      font-weight: 600;
+      color: rgba(147, 197, 253, 0.9);
+    }
+    .badge.ok {
+      color: rgba(134, 239, 172, 0.92);
+      border-color: rgba(34, 197, 94, 0.35);
+      background: rgba(34, 197, 94, 0.12);
+    }
+    .badge.wait {
+      color: rgba(253, 224, 71, 0.88);
+      border-color: rgba(234, 179, 8, 0.3);
+      background: rgba(234, 179, 8, 0.08);
     }
 
-    .badge { background: #1f2937; padding: 2px 8px; border-radius: 4px; font-size: 12px; color: #60a5fa; }
-    .badge.ok { color: #22c55e; border: 1px solid #166534; background: rgba(34, 197, 94, 0.12); }
-    .badge.wait { color: #fbbf24; border: 1px solid #92400e; background: rgba(251, 191, 36, 0.1); }
-
-    /* السعر الحالي بخلفية زرقاء ويتغير الرقم بداخله للأخضر أو الأحمر */
+    /* السعر الحالي بخلفية زرقاء شفافة هادئة */
     #livePrice {
-      background: #2563eb !important;
-      color: #ffffff;
-      font-weight: 800;
-      font-size: 13px;
-      padding: 3px 10px;
-      border-radius: 6px;
+      background: rgba(37, 99, 235, 0.28) !important;
+      color: #e2e8f0;
+      font-weight: 700;
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 5px;
       direction: ltr;
       display: inline-block;
-      border: 1px solid #3b82f6;
+      border: 1px solid rgba(59, 130, 246, 0.45);
       transition: color 0.2s ease;
     }
-    #livePrice.up { color: #4ade80; }
-    #livePrice.down { color: #f87171; }
+    #livePrice.up { color: #86efac; }
+    #livePrice.down { color: #fca5a5; }
 
-    /* شريط التأكيدات على سطر واحد متحرك أفقياً */
+    /* شريط التأكيدات - أصغر وأشف */
     .tp-row {
-      display: flex;
-      gap: 6px;
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      -webkit-overflow-scrolling: touch;
-      scrollbar-width: none;
-      align-items: center;
-      width: 100%;
-      margin-top: 2px;
-      padding-bottom: 2px;
+      display: flex; gap: 5px; flex-wrap: nowrap; overflow-x: auto;
+      -webkit-overflow-scrolling: touch; scrollbar-width: none;
+      align-items: center; width: 100%; margin-top: 1px; padding-bottom: 2px;
     }
     .tp-row::-webkit-scrollbar { display: none; }
     .tp-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      flex: 0 0 auto;
-      white-space: nowrap;
-      font-size: 11px;
-      font-weight: 600;
-      padding: 3px 9px;
-      border-radius: 6px;
-      background: #1f2937;
-      border: 1px solid #4c1d95;
-      color: #e9d5ff;
+      display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto; white-space: nowrap;
+      font-size: 10px; font-weight: 500; padding: 2px 7px; border-radius: 5px;
+      background: rgba(31, 41, 55, 0.45); border: 1px solid rgba(100, 116, 139, 0.3); color: #cbd5e1;
     }
-    .tp-pill.pos { border-color: #166534; background: rgba(34, 197, 94, 0.12); color: #86efac; }
-    .tp-pill.neg { border-color: #991b1b; background: rgba(239, 68, 68, 0.12); color: #fca5a5; }
-    .tp-pill.na  { border-color: #374151; color: #9ca3af; }
+    .tp-pill.pos {
+      border-color: rgba(34, 197, 94, 0.32);
+      background: rgba(34, 197, 94, 0.1);
+      color: rgba(134, 239, 172, 0.9);
+    }
+    .tp-pill.neg {
+      border-color: rgba(239, 68, 68, 0.32);
+      background: rgba(239, 68, 68, 0.1);
+      color: rgba(252, 165, 165, 0.9);
+    }
+    .tp-pill.na { border-color: rgba(55, 65, 81, 0.45); color: #94a3b8; }
 
     #chart {
       width: 100%;
       height: clamp(320px, 50vh, 450px);
-      border: 1px solid #1f2937;
+      border: 1px solid rgba(31, 41, 55, 0.85);
       border-radius: 8px;
       overflow: hidden;
       position: relative;
     }
 
     #cloudCanvas {
-      position: absolute;
-      top: 0;
-      left: 0;
-      width: 100%;
-      height: 100%;
-      pointer-events: none;
-      z-index: 2;
+      position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+      pointer-events: none; z-index: 2;
     }
 
     /* pointer-events: none افتراضياً حتى يتحرك الشارت بحرية تامة */
     #drawCanvas {
-      position: absolute;
-      top: 0;
-      left: 0;
-      width: 100%;
-      height: 100%;
-      pointer-events: none;
-      z-index: 4;
-      touch-action: none;
+      position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+      pointer-events: none; z-index: 4; touch-action: none;
     }
 
-    .bottom-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; min-height: 120px; max-height: 185px; }
+    .bottom-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; min-height: 115px; max-height: 175px; }
     .card {
-      background: #111827; border: 1px solid #1f2937; border-radius: 8px;
-      padding: 8px 12px; overflow-y: auto; font-size: 12px; line-height: 1.6;
+      background: rgba(17, 24, 39, 0.82); border: 1px solid rgba(31, 41, 55, 0.7); border-radius: 8px;
+      padding: 7px 11px; overflow-y: auto; font-size: 11px; line-height: 1.55; color: #cbd5e1;
     }
-    .card h4 { color: #f97316; margin-bottom: 4px; font-size: 12px; }
-    .card a { color: #60a5fa; text-decoration: none; }
+    .card h4 { color: rgba(249, 115, 22, 0.88); margin-bottom: 3px; font-size: 11px; }
+    .card a { color: #93c5fd; text-decoration: none; }
 
     @media (max-width: 768px) {
       .layout { grid-template-columns: 1fr; }
       aside { border-left: none; border-bottom: 1px solid #1f2937; }
       .sig-tabs { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-      .sig-tabs button { flex: 0 0 auto; white-space: nowrap; padding: 6px 12px; }
-      .stock-list { display: flex; gap: 6px; overflow-x: auto; max-height: none; padding-bottom: 8px; }
-      .stock-item { min-width: 120px; margin-bottom: 0; }
+      .sig-tabs button { flex: 0 0 auto; white-space: nowrap; padding: 5px 10px; }
+      .stock-list { display: flex; gap: 5px; overflow-x: auto; max-height: none; padding-bottom: 6px; }
+      .stock-item { min-width: 106px; margin-bottom: 0; padding: 5px 8px; }
       #chart { height: clamp(290px, 44vh, 380px); }
       .bottom-grid { grid-template-columns: 1fr; max-height: none; }
     }
@@ -332,7 +288,7 @@
     <input id="tickerInput" placeholder="NVDA" />
     <button onclick="selectTicker(document.getElementById('tickerInput').value)">بحث</button>
     <button id="drawToggleBtn" onclick="toggleDrawToolbar()" title="أدوات الرسم">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
         <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
       </svg>
     </button>
@@ -342,58 +298,41 @@
 <!-- شريط الأدوات العائم -->
 <div id="drawToolbar">
   <div class="tv-drag-handle" id="tvDragHandle" title="اسحب لتحريك الشريط">
-    <svg width="10" height="16" viewBox="0 0 10 18" fill="currentColor" stroke="none">
+    <svg width="10" height="15" viewBox="0 0 10 18" fill="currentColor" stroke="none">
       <circle cx="2" cy="3" r="1.5"/><circle cx="8" cy="3" r="1.5"/>
       <circle cx="2" cy="9" r="1.5"/><circle cx="8" cy="9" r="1.5"/>
       <circle cx="2" cy="15" r="1.5"/><circle cx="8" cy="15" r="1.5"/>
     </svg>
   </div>
 
-  <!-- 1. خط أفقي -->
   <button onclick="setDrawTool('hline', this)" title="خط أفقي">
     <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2"/><line x1="7" y1="12" x2="21" y2="12"/></svg>
   </button>
-
-  <!-- 2. قناة سعرية متوازية -->
   <button onclick="setDrawTool('channel', this)" title="قناة سعرية متوازية">
     <svg viewBox="0 0 24 24"><line x1="5" y1="17" x2="15" y2="7"/><line x1="9" y1="21" x2="19" y2="11"/><circle cx="5" cy="17" r="1.5"/><circle cx="15" cy="7" r="1.5"/><circle cx="14" cy="16" r="1.5"/></svg>
   </button>
-
-  <!-- 3. خط الاتجاه -->
   <button onclick="setDrawTool('trend', this)" title="خط الاتجاه">
     <svg viewBox="0 0 24 24"><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/><line x1="6.5" y1="17.5" x2="17.5" y2="6.5"/></svg>
   </button>
-
-  <!-- 4. الفرشاة -->
   <button onclick="setDrawTool('brush', this)" title="فرشاة رسم">
     <svg viewBox="0 0 24 24"><path d="M18 3l3 3-9.5 9.5c-.8.8-2.2.8-3 0l0 0c-.8-.8-.8-2.2 0-3L18 3z"/><path d="M8.5 12.5C6 12.5 4 14.5 4 17c0 1.5-1 2.5-2 3 2.5 0 5.5-.5 7-2 1-1 1.5-2.5 1.5-3.5"/></svg>
   </button>
-
-  <!-- 5. قياس النطاق السعري -->
   <button onclick="setDrawTool('range', this)" title="قياس النطاق السعري">
     <svg viewBox="0 0 24 24"><line x1="4" y1="5" x2="20" y2="5"/><line x1="4" y1="19" x2="20" y2="19"/><line x1="12" y1="5" x2="12" y2="19"/><polyline points="9,8 12,5 15,8"/></svg>
   </button>
-
-  <!-- 6. مستطيل -->
   <button onclick="setDrawTool('rect', this)" title="مستطيل (دعم/مقاومة)">
     <svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14"/><circle cx="5" cy="5" r="1.5" fill="#161b26"/><circle cx="19" cy="5" r="1.5" fill="#161b26"/><circle cx="5" cy="19" r="1.5" fill="#161b26"/><circle cx="19" cy="19" r="1.5" fill="#161b26"/></svg>
   </button>
-
-  <!-- 7. فيبوناتشي -->
   <button onclick="setDrawTool('fib', this)" title="تصحيح فيبوناتشي">
     <svg viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="10" x2="20" y2="10"/><line x1="4" y1="14" x2="20" y2="14"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="6" cy="18" r="1.5" fill="#161b26"/><circle cx="18" cy="6" r="1.5" fill="#161b26"/></svg>
   </button>
-
-  <!-- تراجع -->
   <button onclick="undoDrawing()" title="تراجع (Ctrl+Z)">
     <svg viewBox="0 0 24 24"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
   </button>
-
-  <!-- مسح الكل -->
   <button class="clear-btn" onclick="clearDrawings()" title="مسح جميع الرسومات">مسح</button>
 </div>
 
-<!-- شريط خصائص الرسم المحدد (مثل TradingView) -->
+<!-- شريط خصائص الرسم المحدد -->
 <div id="drawStyleBar">
   <button class="color-dot" style="background:#38bdf8" onclick="updateSelectedStyle({color:'#38bdf8'})" title="أزرق"></button>
   <button class="color-dot" style="background:#f97316" onclick="updateSelectedStyle({color:'#f97316'})" title="برتقالي"></button>
@@ -429,10 +368,10 @@
 
   <main>
     <div class="chart-header">
-      <div style="display:flex; flex-direction:column; gap:6px; width:100%;">
-        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;">
-          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-            <h2 id="activeTicker" style="color:#fff; font-size:18px;">NVDA</h2>
+      <div style="display:flex; flex-direction:column; gap:5px; width:100%;">
+        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:5px;">
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+            <h2 id="activeTicker" style="color:#f1f5f9; font-size:15px;">NVDA</h2>
             <span id="livePrice" class="badge">--</span>
             <span id="rsiBadge" class="badge">RSI: --</span>
             <span id="confBadge" class="badge wait">انتظار (--)</span>
@@ -465,7 +404,7 @@
       </div>
       <div class="card">
         <h4>🩳 الشورت والتقسيمات & 🏛️ إفصاحات SEC</h4>
-        <div id="extraBox" style="margin-bottom:6px; padding-bottom:6px; border-bottom:1px solid #1f2937;"></div>
+        <div id="extraBox" style="margin-bottom:5px; padding-bottom:5px; border-bottom:1px solid #1f2937;"></div>
         <div id="secBox">جاري التحميل...</div>
       </div>
     </div>
@@ -473,7 +412,6 @@
 </div>
 
 <script>
-  // false = التصميم السابق (شارات مربعة ملونة واضحة على يمين الشارت)
   const USE_LEFT_LABELS = false;
 
   let currentTicker = "NVDA";
@@ -497,7 +435,6 @@
   let lastEma8Data = [];
   let lastEma21Data = [];
 
-  // متغيرات أدوات الرسم والتعديل الاحترافية
   let activeDrawTool = null;
   let userDrawings = [];
   let undoStack = [];
@@ -514,9 +451,7 @@
   }
 
   function saveDrawingsToStorage() {
-    try {
-      localStorage.setItem(storageKey(), JSON.stringify(userDrawings));
-    } catch (_) {}
+    try { localStorage.setItem(storageKey(), JSON.stringify(userDrawings)); } catch (_) {}
   }
 
   function loadDrawingsFromStorage(ticker) {
@@ -524,9 +459,7 @@
       const raw = localStorage.getItem(storageKey(ticker));
       userDrawings = raw ? JSON.parse(raw) : [];
       if (!Array.isArray(userDrawings)) userDrawings = [];
-    } catch (_) {
-      userDrawings = [];
-    }
+    } catch (_) { userDrawings = []; }
     selectedDrawingIdx = -1;
     undoStack = [];
     updateStyleBarUI();
@@ -539,11 +472,7 @@
 
   function undoDrawing() {
     if (!undoStack.length) return;
-    try {
-      userDrawings = JSON.parse(undoStack.pop());
-    } catch (_) {
-      return;
-    }
+    try { userDrawings = JSON.parse(undoStack.pop()); } catch (_) { return; }
     selectedDrawingIdx = -1;
     saveDrawingsToStorage();
     updateStyleBarUI();
@@ -576,9 +505,7 @@
       document.querySelectorAll("#drawToolbar button").forEach(b => b.classList.remove("tool-active"));
       if (btn) btn.classList.add("tool-active");
     }
-    if (drawCanvas) {
-      drawCanvas.style.pointerEvents = activeDrawTool ? "auto" : "none";
-    }
+    if (drawCanvas) drawCanvas.style.pointerEvents = activeDrawTool ? "auto" : "none";
     updateStyleBarUI();
     renderDrawings();
   }
@@ -606,8 +533,7 @@
   function toggleLockSelected() {
     if (selectedDrawingIdx < 0 || !userDrawings[selectedDrawingIdx]) return;
     pushUndo();
-    const d = userDrawings[selectedDrawingIdx];
-    d.locked = !d.locked;
+    userDrawings[selectedDrawingIdx].locked = !userDrawings[selectedDrawingIdx].locked;
     saveDrawingsToStorage();
     updateStyleBarUI();
     renderDrawings();
@@ -671,33 +597,23 @@
 
   function hexToRgbString(hex) {
     if (!hex || !hex.startsWith("#")) return "";
-    const r = parseInt(hex.slice(1, 3), 16);
-    const g = parseInt(hex.slice(3, 5), 16);
-    const b = parseInt(hex.slice(5, 7), 16);
-    return `rgb(${r}, ${g}, ${b})`;
+    return `rgb(${parseInt(hex.slice(1,3),16)}, ${parseInt(hex.slice(3,5),16)}, ${parseInt(hex.slice(5,7),16)})`;
   }
 
   function hexToRgba(hex, alpha) {
     if (!hex || !hex.startsWith("#") || hex.length !== 7) return `rgba(56, 189, 248, ${alpha})`;
-    const r = parseInt(hex.slice(1, 3), 16);
-    const g = parseInt(hex.slice(3, 5), 16);
-    const b = parseInt(hex.slice(5, 7), 16);
-    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    return `rgba(${parseInt(hex.slice(1,3),16)}, ${parseInt(hex.slice(3,5),16)}, ${parseInt(hex.slice(5,7),16)}, ${alpha})`;
   }
 
-  // اختصارات الكيبورد: Delete لحذف المحدد، Ctrl+Z للتراجع
   window.addEventListener("keydown", (e) => {
     if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
     if ((e.key === "Delete" || e.key === "Backspace") && selectedDrawingIdx >= 0) {
-      e.preventDefault();
-      deleteSelectedDrawing();
+      e.preventDefault(); deleteSelectedDrawing();
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
-      e.preventDefault();
-      undoDrawing();
+      e.preventDefault(); undoDrawing();
     }
   });
 
-  // تفعيل سحب شريط الأدوات العائم
   (function enableToolbarDrag() {
     const tb = document.getElementById("drawToolbar");
     const handle = document.getElementById("tvDragHandle");
@@ -707,15 +623,13 @@
       dragging = true;
       const p = e.touches ? e.touches[0] : e;
       const r = tb.getBoundingClientRect();
-      offX = p.clientX - r.left;
-      offY = p.clientY - r.top;
+      offX = p.clientX - r.left; offY = p.clientY - r.top;
     };
     const move = (e) => {
       if (!dragging) return;
       e.preventDefault();
       const p = e.touches ? e.touches[0] : e;
-      tb.style.left = (p.clientX - offX) + "px";
-      tb.style.top = (p.clientY - offY) + "px";
+      tb.style.left = (p.clientX - offX) + "px"; tb.style.top = (p.clientY - offY) + "px";
     };
     const stop = () => { dragging = false; };
     handle.addEventListener("mousedown", start);
@@ -726,18 +640,14 @@
     document.addEventListener("touchend", stop);
   })();
 
-  // تحويل موقع اللمس/الماوس إلى (وقت، سعر) مرتبط بالشموع
   function pointToTimePrice(e) {
     const rect = drawCanvas.getBoundingClientRect();
     const src = (e.touches && e.touches[0]) ? e.touches[0] : (e.changedTouches && e.changedTouches[0]) ? e.changedTouches[0] : e;
     const x = src.clientX - rect.left;
     const y = src.clientY - rect.top;
-    const time = chart.timeScale().coordinateToTime(x);
-    const price = candleSeries.coordinateToPrice(y);
-    return { x, y, time, price };
+    return { x, y, time: chart.timeScale().coordinateToTime(x), price: candleSeries.coordinateToPrice(y) };
   }
 
-  // تحويل (وقت، سعر) المحفوظ إلى موقع حالي على الشاشة
   function timePriceToXY(pt) {
     if (!pt) return null;
     if (pt.time !== undefined && pt.time !== null && pt.price !== undefined && pt.price !== null) {
@@ -748,7 +658,6 @@
     return (pt.x !== undefined && pt.y !== undefined) ? { x: pt.x, y: pt.y } : null;
   }
 
-  // حساب إحداثيات القناة السعرية المتوازية (الخط الأساسي + الخط الموازي + خط الوسط + المقبض الثالث)
   function getChannelGeometry(d) {
     const a = timePriceToXY(d.p1);
     const b = timePriceToXY(d.p2);
@@ -756,27 +665,21 @@
     let dyPx = (d.offsetY !== undefined && d.offsetY !== null) ? Number(d.offsetY) : -45;
     if (d.offsetPrice !== undefined && d.offsetPrice !== null && d.p1.price !== undefined && d.p1.price !== null) {
       const shiftedY = candleSeries.priceToCoordinate(Number(d.p1.price) + Number(d.offsetPrice));
-      if (shiftedY !== null) {
-        dyPx = shiftedY - a.y;
-      }
+      if (shiftedY !== null) dyPx = shiftedY - a.y;
     }
     const a2 = { x: a.x, y: a.y + dyPx };
     const b2 = { x: b.x, y: b.y + dyPx };
     const mA = { x: a.x, y: a.y + dyPx / 2 };
     const mB = { x: b.x, y: b.y + dyPx / 2 };
-    const mid1 = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
     const mid2 = { x: (a2.x + b2.x) / 2, y: (a2.y + b2.y) / 2 };
-    return { a, b, a2, b2, mA, mB, mid1, mid2, dyPx };
+    return { a, b, a2, b2, mA, mB, mid2, dyPx };
   }
 
   function pointInQuad(px, py, q) {
     let inside = false;
     for (let i = 0, j = q.length - 1; i < q.length; j = i++) {
-      const xi = q[i].x, yi = q[i].y;
-      const xj = q[j].x, yj = q[j].y;
-      const intersect = ((yi > py) !== (yj > py)) &&
-        (px < (xj - xi) * (py - yi) / ((yj - yi) || 1e-6) + xi);
-      if (intersect) inside = !inside;
+      const xi = q[i].x, yi = q[i].y, xj = q[j].x, yj = q[j].y;
+      if (((yi > py) !== (yj > py)) && (px < (xj - xi) * (py - yi) / ((yj - yi) || 1e-6) + xi)) inside = !inside;
     }
     return inside;
   }
@@ -798,22 +701,17 @@
       } else if (d.type === "channel" && d.p1 && d.p2) {
         const g = getChannelGeometry(d);
         if (!g) continue;
-        // 1. فحص مقابض التحكم (p1 و p2 للخط الأساسي، و p3 في منتصف الخط الموازي للتحكم في الاتساع)
         if (Math.hypot(x - g.a.x, y - g.a.y) <= tol) return { idx: i, mode: "p1" };
         if (Math.hypot(x - g.b.x, y - g.b.y) <= tol) return { idx: i, mode: "p2" };
         if (Math.hypot(x - g.mid2.x, y - g.mid2.y) <= tol) return { idx: i, mode: "p3" };
-        // 2. فحص الضغط على أي من الخطوط الثلاثة أو داخل القناة لسحبها كاملة
         if (
           distToSegment(x, y, g.a.x, g.a.y, g.b.x, g.b.y) <= tol ||
           distToSegment(x, y, g.a2.x, g.a2.y, g.b2.x, g.b2.y) <= tol ||
           distToSegment(x, y, g.mA.x, g.mA.y, g.mB.x, g.mB.y) <= tol ||
           pointInQuad(x, y, [g.a, g.b, g.b2, g.a2])
-        ) {
-          return { idx: i, mode: "move" };
-        }
+        ) return { idx: i, mode: "move" };
       } else if (d.p1 && d.p2) {
-        const a = timePriceToXY(d.p1);
-        const b = timePriceToXY(d.p2);
+        const a = timePriceToXY(d.p1), b = timePriceToXY(d.p2);
         if (!a || !b) continue;
         if (Math.hypot(x - a.x, y - a.y) <= tol) return { idx: i, mode: "p1" };
         if (Math.hypot(x - b.x, y - b.y) <= tol) return { idx: i, mode: "p2" };
@@ -821,9 +719,7 @@
           const minX = Math.min(a.x, b.x) - 6, maxX = Math.max(a.x, b.x) + 6;
           const minY = Math.min(a.y, b.y) - 6, maxY = Math.max(a.y, b.y) + 6;
           if (x >= minX && x <= maxX && y >= minY && y <= maxY) return { idx: i, mode: "move" };
-        } else if (distToSegment(x, y, a.x, a.y, b.x, b.y) <= tol) {
-          return { idx: i, mode: "move" };
-        }
+        } else if (distToSegment(x, y, a.x, a.y, b.x, b.y) <= tol) return { idx: i, mode: "move" };
       }
     }
     return null;
@@ -833,14 +729,11 @@
     if (!drawCanvas) return;
     const container = document.getElementById("chart");
 
-    // استماع ذكي على حاوية الشارت: لا يعطّل حركة الشارت أبداً إلا عند لمس رسم موجود أو تفعيل أداة
     const smartHitCheck = (e) => {
       if (activeDrawTool || isDrawing) return;
       const rect = drawCanvas.getBoundingClientRect();
       const src = (e.touches && e.touches[0]) ? e.touches[0] : e;
-      const x = src.clientX - rect.left;
-      const y = src.clientY - rect.top;
-      const hit = hitTestDrawing(x, y);
+      const hit = hitTestDrawing(src.clientX - rect.left, src.clientY - rect.top);
       if (hit) {
         selectedDrawingIdx = hit.idx;
         const d = userDrawings[hit.idx];
@@ -852,14 +745,11 @@
           dragStartOrig = JSON.parse(JSON.stringify(d));
           isDrawing = true;
           drawCanvas.style.pointerEvents = "auto";
-          e.preventDefault();
-          e.stopPropagation();
+          e.preventDefault(); e.stopPropagation();
         }
         renderDrawings();
       } else if (selectedDrawingIdx >= 0) {
-        selectedDrawingIdx = -1;
-        updateStyleBarUI();
-        renderDrawings();
+        selectedDrawingIdx = -1; updateStyleBarUI(); renderDrawings();
       }
     };
 
@@ -869,22 +759,15 @@
     const onDown = (e) => {
       if (!activeDrawTool) return;
       const pt = pointToTimePrice(e);
-      e.preventDefault();
-      pushUndo();
-      isDrawing = true;
-      dragMode = "new";
-      tempStart = pt;
+      e.preventDefault(); pushUndo();
+      isDrawing = true; dragMode = "new"; tempStart = pt;
       if (activeDrawTool === "hline") {
-        userDrawings.push({ type: "hline", price: pt.price, y: pt.y, color: "#38bdf8", lineWidth: 2, dash: "solid", locked: false });
+        userDrawings.push({ type: "hline", price: pt.price, y: pt.y, color: "#38bdf8", lineWidth: 1.5, dash: "solid", locked: false });
         selectedDrawingIdx = userDrawings.length - 1;
-        isDrawing = false;
-        dragMode = null;
-        activeDrawTool = null;
+        isDrawing = false; dragMode = null; activeDrawTool = null;
         drawCanvas.style.pointerEvents = "none";
         document.querySelectorAll("#drawToolbar button").forEach(b => b.classList.remove("tool-active"));
-        saveDrawingsToStorage();
-        updateStyleBarUI();
-        renderDrawings();
+        saveDrawingsToStorage(); updateStyleBarUI(); renderDrawings();
       } else if (activeDrawTool === "brush") {
         currentBrushPath = [pt];
       }
@@ -893,36 +776,25 @@
     const onMove = (e) => {
       if (!isDrawing) return;
       const pt = pointToTimePrice(e);
-
       if (dragMode !== "new" && selectedDrawingIdx >= 0 && dragStartOrig) {
         e.preventDefault();
         const d = userDrawings[selectedDrawingIdx];
         if (d.locked) return;
-        if (d.type === "hline" && dragMode === "move") {
-          d.price = pt.price;
-          d.y = pt.y;
-        } else if (dragMode === "p1") {
-          d.p1 = pt;
-        } else if (dragMode === "p2") {
-          d.p2 = pt;
-        } else if (dragMode === "p3" && d.type === "channel") {
-          // التحكم المباشر في اتساع القناة السعرية عبر المقبض الثالث
+        if (d.type === "hline" && dragMode === "move") { d.price = pt.price; d.y = pt.y; }
+        else if (dragMode === "p1") d.p1 = pt;
+        else if (dragMode === "p2") d.p2 = pt;
+        else if (dragMode === "p3" && d.type === "channel") {
           const g = getChannelGeometry(d);
           if (g) {
             const baseMidY = (g.a.y + g.b.y) / 2;
-            const newDyPx = pt.y - baseMidY;
             const baseMidPrice = candleSeries.coordinateToPrice(baseMidY);
-            if (baseMidPrice !== null && pt.price !== null) {
-              d.offsetPrice = pt.price - baseMidPrice;
-            }
-            d.offsetY = newDyPx;
+            if (baseMidPrice !== null && pt.price !== null) d.offsetPrice = pt.price - baseMidPrice;
+            d.offsetY = pt.y - baseMidY;
           }
         } else if (dragMode === "move" && d.p1 && d.p2) {
-          const origA = timePriceToXY(dragStartOrig.p1);
-          const origB = timePriceToXY(dragStartOrig.p2);
+          const origA = timePriceToXY(dragStartOrig.p1), origB = timePriceToXY(dragStartOrig.p2);
           if (origA && origB) {
-            const dx = pt.x - dragStartPt.x;
-            const dy = pt.y - dragStartPt.y;
+            const dx = pt.x - dragStartPt.x, dy = pt.y - dragStartPt.y;
             const newAX = origA.x + dx, newAY = origA.y + dy;
             const newBX = origB.x + dx, newBY = origB.y + dy;
             d.p1 = { x: newAX, y: newAY, time: chart.timeScale().coordinateToTime(newAX), price: candleSeries.coordinateToPrice(newAY) };
@@ -937,15 +809,15 @@
         e.preventDefault();
         if (activeDrawTool === "brush") {
           currentBrushPath.push(pt);
-          renderDrawings({ type: "brush", points: currentBrushPath, color: "#facc15", lineWidth: 2 });
+          renderDrawings({ type: "brush", points: currentBrushPath, color: "#facc15", lineWidth: 1.5 });
         } else if (activeDrawTool === "channel") {
           const defaultPx = -45;
           const a = timePriceToXY(tempStart);
           const pRef = candleSeries.coordinateToPrice((a ? a.y : tempStart.y) + defaultPx);
           const offsetPrice = (tempStart.price !== null && pRef !== null) ? (pRef - tempStart.price) : null;
-          renderDrawings({ type: "channel", p1: tempStart, p2: pt, offsetPrice: offsetPrice, offsetY: defaultPx, color: "#38bdf8", lineWidth: 2 });
+          renderDrawings({ type: "channel", p1: tempStart, p2: pt, offsetPrice, offsetY: defaultPx, color: "#38bdf8", lineWidth: 1.5 });
         } else {
-          renderDrawings({ type: activeDrawTool, p1: tempStart, p2: pt, color: "#38bdf8", lineWidth: 2 });
+          renderDrawings({ type: activeDrawTool, p1: tempStart, p2: pt, color: "#38bdf8", lineWidth: 1.5 });
         }
       }
     };
@@ -954,42 +826,26 @@
       if (!isDrawing) return;
       const pt = pointToTimePrice(e);
       isDrawing = false;
-
       if (dragMode === "new") {
         if (activeDrawTool === "brush" && currentBrushPath.length > 1) {
-          userDrawings.push({ type: "brush", points: currentBrushPath.slice(), color: "#facc15", lineWidth: 2, dash: "solid", locked: false });
+          userDrawings.push({ type: "brush", points: currentBrushPath.slice(), color: "#facc15", lineWidth: 1.5, dash: "solid", locked: false });
           currentBrushPath = [];
         } else if (activeDrawTool === "channel" && tempStart) {
           const defaultPx = -45;
           const a = timePriceToXY(tempStart);
           const pRef = candleSeries.coordinateToPrice((a ? a.y : tempStart.y) + defaultPx);
           const offsetPrice = (tempStart.price !== null && pRef !== null) ? (pRef - tempStart.price) : null;
-          userDrawings.push({
-            type: "channel",
-            p1: tempStart,
-            p2: pt,
-            offsetPrice: offsetPrice,
-            offsetY: defaultPx,
-            color: "#38bdf8",
-            lineWidth: 2,
-            dash: "solid",
-            locked: false
-          });
+          userDrawings.push({ type: "channel", p1: tempStart, p2: pt, offsetPrice, offsetY: defaultPx, color: "#38bdf8", lineWidth: 1.5, dash: "solid", locked: false });
         } else if (tempStart && activeDrawTool !== "hline") {
-          userDrawings.push({ type: activeDrawTool, p1: tempStart, p2: pt, color: "#38bdf8", lineWidth: 2, dash: "solid", locked: false });
+          userDrawings.push({ type: activeDrawTool, p1: tempStart, p2: pt, color: "#38bdf8", lineWidth: 1.5, dash: "solid", locked: false });
         }
         selectedDrawingIdx = userDrawings.length - 1;
         activeDrawTool = null;
         document.querySelectorAll("#drawToolbar button").forEach(b => b.classList.remove("tool-active"));
       }
-      // إعادة الشارت للتحريك الحر فور الانتهاء
       if (!activeDrawTool) drawCanvas.style.pointerEvents = "none";
-      saveDrawingsToStorage();
-      updateStyleBarUI();
-      dragMode = null;
-      dragStartPt = null;
-      dragStartOrig = null;
-      tempStart = null;
+      saveDrawingsToStorage(); updateStyleBarUI();
+      dragMode = null; dragStartPt = null; dragStartOrig = null; tempStart = null;
       renderDrawings();
     };
 
@@ -1002,8 +858,8 @@
   }
 
   function applyDash(ctx, dash) {
-    if (dash === "dashed") ctx.setLineDash([7, 5]);
-    else if (dash === "dotted") ctx.setLineDash([2, 4]);
+    if (dash === "dashed") ctx.setLineDash([6, 4]);
+    else if (dash === "dotted") ctx.setLineDash([2, 3]);
     else ctx.setLineDash([]);
   }
 
@@ -1011,143 +867,104 @@
     if (!drawCanvas || !drawCtx || !chart || !candleSeries) return;
     const container = document.getElementById("chart");
     if (drawCanvas.width !== container.clientWidth || drawCanvas.height !== container.clientHeight) {
-      drawCanvas.width = container.clientWidth;
-      drawCanvas.height = container.clientHeight;
+      drawCanvas.width = container.clientWidth; drawCanvas.height = container.clientHeight;
     }
     drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
 
     const fibColors = {
-      0: "#94a3b8", 0.236: "#ef4444", 0.382: "#f97316",
-      0.5: "#22c55e", 0.618: "#f59e0b", 0.786: "#38bdf8", 1: "#94a3b8",
+      0: "rgba(148,163,184,0.7)", 0.236: "rgba(239,68,68,0.7)", 0.382: "rgba(249,115,22,0.75)",
+      0.5: "rgba(34,197,94,0.75)", 0.618: "rgba(245,158,11,0.8)", 0.786: "rgba(56,189,248,0.75)", 1: "rgba(148,163,184,0.7)",
     };
 
     const drawHandle = (x, y, locked, isWidthHandle = false) => {
-      drawCtx.save();
-      drawCtx.setLineDash([]);
-      drawCtx.beginPath();
-      drawCtx.arc(x, y, isWidthHandle ? 7 : 6, 0, Math.PI * 2);
+      drawCtx.save(); drawCtx.setLineDash([]); drawCtx.beginPath();
+      drawCtx.arc(x, y, isWidthHandle ? 6.5 : 5.5, 0, Math.PI * 2);
       drawCtx.fillStyle = locked ? "#6b7280" : (isWidthHandle ? "#f59e0b" : "#ffffff");
-      drawCtx.fill();
-      drawCtx.lineWidth = 2;
+      drawCtx.fill(); drawCtx.lineWidth = 1.8;
       drawCtx.strokeStyle = locked ? "#374151" : (isWidthHandle ? "#ffffff" : "#f97316");
-      drawCtx.stroke();
-      drawCtx.restore();
+      drawCtx.stroke(); drawCtx.restore();
     };
 
     const list = preview ? userDrawings.concat([preview]) : userDrawings;
     list.forEach((d, idx) => {
       const isSelected = !preview && idx === selectedDrawingIdx;
       const strokeColor = d.color || "#38bdf8";
-      const lineW = Number(d.lineWidth || 2);
+      const lineW = Number(d.lineWidth || 1.5);
 
       drawCtx.save();
       drawCtx.strokeStyle = strokeColor;
-      drawCtx.lineWidth = isSelected ? Math.max(lineW, 2.5) : lineW;
+      drawCtx.lineWidth = isSelected ? Math.max(lineW, 2) : lineW;
       applyDash(drawCtx, d.dash);
       drawCtx.beginPath();
 
       if (d.type === "hline") {
         const y = (d.price !== undefined && d.price !== null) ? candleSeries.priceToCoordinate(d.price) : d.y;
         if (y === null) { drawCtx.restore(); return; }
-        drawCtx.moveTo(0, y);
-        drawCtx.lineTo(drawCanvas.width, y);
-        drawCtx.stroke();
+        drawCtx.moveTo(0, y); drawCtx.lineTo(drawCanvas.width, y); drawCtx.stroke();
         drawCtx.setLineDash([]);
         if (d.price !== undefined && d.price !== null) {
-          drawCtx.fillStyle = strokeColor;
-          drawCtx.font = "bold 11px sans-serif";
-          drawCtx.fillText(Number(d.price).toFixed(2), 6, y - 4);
+          drawCtx.fillStyle = hexToRgba(strokeColor, 0.85);
+          drawCtx.font = "10px sans-serif";
+          drawCtx.fillText(Number(d.price).toFixed(2), 6, y - 3);
         }
         if (isSelected) drawHandle(40, y, d.locked);
       } else if (d.type === "trend") {
-        const a = timePriceToXY(d.p1);
-        const b = timePriceToXY(d.p2);
+        const a = timePriceToXY(d.p1), b = timePriceToXY(d.p2);
         if (!a || !b) { drawCtx.restore(); return; }
-        drawCtx.moveTo(a.x, a.y);
-        drawCtx.lineTo(b.x, b.y);
-        drawCtx.stroke();
+        drawCtx.moveTo(a.x, a.y); drawCtx.lineTo(b.x, b.y); drawCtx.stroke();
         if (isSelected) { drawHandle(a.x, a.y, d.locked); drawHandle(b.x, b.y, d.locked); }
       } else if (d.type === "channel") {
         const g = getChannelGeometry(d);
         if (!g) { drawCtx.restore(); return; }
-
-        // 1. تظليل خلفية القناة بشفافية متناسقة مع لون القناة
-        drawCtx.fillStyle = hexToRgba(strokeColor, 0.13);
+        drawCtx.fillStyle = hexToRgba(strokeColor, 0.11);
         drawCtx.beginPath();
-        drawCtx.moveTo(g.a.x, g.a.y);
-        drawCtx.lineTo(g.b.x, g.b.y);
-        drawCtx.lineTo(g.b2.x, g.b2.y);
-        drawCtx.lineTo(g.a2.x, g.a2.y);
-        drawCtx.closePath();
-        drawCtx.fill();
+        drawCtx.moveTo(g.a.x, g.a.y); drawCtx.lineTo(g.b.x, g.b.y);
+        drawCtx.lineTo(g.b2.x, g.b2.y); drawCtx.lineTo(g.a2.x, g.a2.y);
+        drawCtx.closePath(); drawCtx.fill();
 
-        // 2. الخط الأساسي والخط الموازي
         drawCtx.beginPath();
-        drawCtx.moveTo(g.a.x, g.a.y);
-        drawCtx.lineTo(g.b.x, g.b.y);
-        drawCtx.moveTo(g.a2.x, g.a2.y);
-        drawCtx.lineTo(g.b2.x, g.b2.y);
+        drawCtx.moveTo(g.a.x, g.a.y); drawCtx.lineTo(g.b.x, g.b.y);
+        drawCtx.moveTo(g.a2.x, g.a2.y); drawCtx.lineTo(g.b2.x, g.b2.y);
         drawCtx.stroke();
 
-        // 3. خط الوسط (Median Line 50%) متقطع
         drawCtx.save();
         drawCtx.setLineDash([5, 5]);
-        drawCtx.lineWidth = Math.max(1, lineW - 0.5);
-        drawCtx.strokeStyle = hexToRgba(strokeColor, 0.8);
+        drawCtx.lineWidth = Math.max(1, lineW - 0.4);
+        drawCtx.strokeStyle = hexToRgba(strokeColor, 0.72);
         drawCtx.beginPath();
-        drawCtx.moveTo(g.mA.x, g.mA.y);
-        drawCtx.lineTo(g.mB.x, g.mB.y);
-        drawCtx.stroke();
-        drawCtx.restore();
+        drawCtx.moveTo(g.mA.x, g.mA.y); drawCtx.lineTo(g.mB.x, g.mB.y);
+        drawCtx.stroke(); drawCtx.restore();
 
-        // 4. مقابض التحكم الثلاثة (الميل + الاتساع)
         if (isSelected) {
           drawHandle(g.a.x, g.a.y, d.locked, false);
           drawHandle(g.b.x, g.b.y, d.locked, false);
           drawHandle(g.mid2.x, g.mid2.y, d.locked, true);
         }
       } else if (d.type === "rect") {
-        const a = timePriceToXY(d.p1);
-        const b = timePriceToXY(d.p2);
+        const a = timePriceToXY(d.p1), b = timePriceToXY(d.p2);
         if (!a || !b) { drawCtx.restore(); return; }
-        drawCtx.fillStyle = hexToRgba(strokeColor, 0.14);
-        drawCtx.rect(a.x, a.y, b.x - a.x, b.y - a.y);
-        drawCtx.fill();
-        drawCtx.stroke();
+        drawCtx.fillStyle = hexToRgba(strokeColor, 0.11);
+        drawCtx.rect(a.x, a.y, b.x - a.x, b.y - a.y); drawCtx.fill(); drawCtx.stroke();
         if (isSelected) { drawHandle(a.x, a.y, d.locked); drawHandle(b.x, b.y, d.locked); }
       } else if (d.type === "range") {
-        const a = timePriceToXY(d.p1);
-        const b = timePriceToXY(d.p2);
+        const a = timePriceToXY(d.p1), b = timePriceToXY(d.p2);
         if (!a || !b) { drawCtx.restore(); return; }
-        const p1 = Number(d.p1.price || 0);
-        const p2 = Number(d.p2.price || 0);
-        const diff = p2 - p1;
-        const pct = p1 ? ((diff / p1) * 100) : 0;
-        const isUp = diff >= 0;
-        const color = isUp ? "#22c55e" : "#ef4444";
-
-        drawCtx.fillStyle = isUp ? "rgba(34, 197, 94, 0.14)" : "rgba(239, 68, 68, 0.14)";
+        const p1 = Number(d.p1.price || 0), p2 = Number(d.p2.price || 0);
+        const diff = p2 - p1, pct = p1 ? ((diff / p1) * 100) : 0, isUp = diff >= 0;
+        const color = isUp ? "rgba(74, 222, 128, 0.85)" : "rgba(248, 113, 113, 0.85)";
+        drawCtx.fillStyle = isUp ? "rgba(34, 197, 94, 0.1)" : "rgba(239, 68, 68, 0.1)";
         drawCtx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y);
-        drawCtx.strokeStyle = color;
-        drawCtx.lineWidth = 1.5;
+        drawCtx.strokeStyle = color; drawCtx.lineWidth = 1.2;
         drawCtx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
-
-        const midX = (a.x + b.x) / 2;
-        const midY = (a.y + b.y) / 2;
-        drawCtx.beginPath();
-        drawCtx.moveTo(midX, a.y);
-        drawCtx.lineTo(midX, b.y);
-        drawCtx.stroke();
-
+        const midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2;
+        drawCtx.beginPath(); drawCtx.moveTo(midX, a.y); drawCtx.lineTo(midX, b.y); drawCtx.stroke();
         drawCtx.setLineDash([]);
         const label = `${isUp ? "+" : ""}${diff.toFixed(2)} (${isUp ? "+" : ""}${pct.toFixed(2)}%)`;
-        drawCtx.font = "bold 11px sans-serif";
+        drawCtx.font = "10px sans-serif";
         const tw = drawCtx.measureText(label).width;
-        drawCtx.fillStyle = "rgba(11, 15, 25, 0.88)";
-        drawCtx.fillRect(midX - tw / 2 - 6, midY - 10, tw + 12, 20);
-        drawCtx.fillStyle = color;
-        drawCtx.fillText(label, midX - tw / 2, midY + 4);
-
+        drawCtx.fillStyle = "rgba(11, 15, 25, 0.82)";
+        drawCtx.fillRect(midX - tw / 2 - 5, midY - 8, tw + 10, 16);
+        drawCtx.fillStyle = color; drawCtx.fillText(label, midX - tw / 2, midY + 3.5);
         if (isSelected) { drawHandle(a.x, a.y, d.locked); drawHandle(b.x, b.y, d.locked); }
       } else if (d.type === "brush" && d.points.length > 1) {
         drawCtx.strokeStyle = d.color || "#facc15";
@@ -1160,29 +977,21 @@
         }
         drawCtx.stroke();
       } else if (d.type === "fib") {
-        const a = timePriceToXY(d.p1);
-        const b = timePriceToXY(d.p2);
+        const a = timePriceToXY(d.p1), b = timePriceToXY(d.p2);
         if (!a || !b) { drawCtx.restore(); return; }
         const levels = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
-        const minX = Math.min(a.x, b.x);
-        const maxX = Math.max(Math.max(a.x, b.x), minX + 140);
-        const dy = b.y - a.y;
-        const p1Val = Number(d.p1.price || 0);
-        const p2Val = Number(d.p2.price || 0);
-        drawCtx.font = "bold 11px sans-serif";
+        const minX = Math.min(a.x, b.x), maxX = Math.max(Math.max(a.x, b.x), minX + 130);
+        const dy = b.y - a.y, p1Val = Number(d.p1.price || 0), p2Val = Number(d.p2.price || 0);
+        drawCtx.font = "10px sans-serif";
         levels.forEach(lvl => {
           const y = a.y + dy * lvl;
           const color = fibColors[lvl] || "#94a3b8";
           const priceVal = p1Val + (p2Val - p1Val) * lvl;
           drawCtx.strokeStyle = color;
-          drawCtx.lineWidth = (lvl === 0.618 || lvl === 0.5) ? 2 : 1.3;
-          drawCtx.beginPath();
-          drawCtx.moveTo(minX, y);
-          drawCtx.lineTo(maxX, y);
-          drawCtx.stroke();
-          drawCtx.setLineDash([]);
-          drawCtx.fillStyle = color;
-          drawCtx.fillText(`${lvl} (${priceVal.toFixed(2)})`, minX + 4, y - 4);
+          drawCtx.lineWidth = (lvl === 0.618 || lvl === 0.5) ? 1.5 : 1;
+          drawCtx.beginPath(); drawCtx.moveTo(minX, y); drawCtx.lineTo(maxX, y); drawCtx.stroke();
+          drawCtx.setLineDash([]); drawCtx.fillStyle = color;
+          drawCtx.fillText(`${lvl} (${priceVal.toFixed(2)})`, minX + 4, y - 3);
         });
         if (isSelected) { drawHandle(a.x, a.y, d.locked); drawHandle(b.x, b.y, d.locked); }
       }
@@ -1190,10 +999,7 @@
     });
   }
 
-  function isSaudiTicker(t) {
-    return /^\d{4}(\.SR)?$/i.test(String(t || "").trim());
-  }
-
+  function isSaudiTicker(t) { return /^\d{4}(\.SR)?$/i.test(String(t || "").trim()); }
   function fmtPrice(p, t) {
     const val = Number(p).toFixed(2);
     return isSaudiTicker(t) ? `${val} ر.س` : `$${val}`;
@@ -1202,82 +1008,58 @@
   function drawCloud() {
     if (!chart || !candleSeries || !cloudCanvas || !cloudCtx) return;
     const container = document.getElementById("chart");
-    const w = container.clientWidth;
-    const h = container.clientHeight;
-    if (cloudCanvas.width !== w || cloudCanvas.height !== h) {
-      cloudCanvas.width = w;
-      cloudCanvas.height = h;
-    }
+    const w = container.clientWidth, h = container.clientHeight;
+    if (cloudCanvas.width !== w || cloudCanvas.height !== h) { cloudCanvas.width = w; cloudCanvas.height = h; }
     cloudCtx.clearRect(0, 0, w, h);
-
     if (!lastEma8Data.length || !lastEma21Data.length) return;
-
     const map21 = new Map(lastEma21Data.map(p => [p.time, p.value]));
     const timeScale = chart.timeScale();
-
     for (let i = 1; i < lastEma8Data.length; i++) {
-      const p0 = lastEma8Data[i - 1];
-      const p1 = lastEma8Data[i];
-      const q0Val = map21.get(p0.time);
-      const q1Val = map21.get(p1.time);
+      const p0 = lastEma8Data[i - 1], p1 = lastEma8Data[i];
+      const q0Val = map21.get(p0.time), q1Val = map21.get(p1.time);
       if (q0Val === undefined || q1Val === undefined) continue;
-
-      const x0 = timeScale.timeToCoordinate(p0.time);
-      const x1 = timeScale.timeToCoordinate(p1.time);
+      const x0 = timeScale.timeToCoordinate(p0.time), x1 = timeScale.timeToCoordinate(p1.time);
       if (x0 === null || x1 === null) continue;
-
-      const y0_8 = candleSeries.priceToCoordinate(p0.value);
-      const y1_8 = candleSeries.priceToCoordinate(p1.value);
-      const y0_21 = candleSeries.priceToCoordinate(q0Val);
-      const y1_21 = candleSeries.priceToCoordinate(q1Val);
+      const y0_8 = candleSeries.priceToCoordinate(p0.value), y1_8 = candleSeries.priceToCoordinate(p1.value);
+      const y0_21 = candleSeries.priceToCoordinate(q0Val), y1_21 = candleSeries.priceToCoordinate(q1Val);
       if (y0_8 === null || y1_8 === null || y0_21 === null || y1_21 === null) continue;
-
-      const bullish = (p1.value >= q1Val);
-      cloudCtx.fillStyle = bullish ? "rgba(34, 197, 94, 0.22)" : "rgba(239, 68, 68, 0.22)";
+      cloudCtx.fillStyle = (p1.value >= q1Val) ? "rgba(34, 197, 94, 0.16)" : "rgba(239, 68, 68, 0.16)";
       cloudCtx.beginPath();
-      cloudCtx.moveTo(x0, y0_8);
-      cloudCtx.lineTo(x1, y1_8);
-      cloudCtx.lineTo(x1, y1_21);
-      cloudCtx.lineTo(x0, y0_21);
-      cloudCtx.closePath();
-      cloudCtx.fill();
+      cloudCtx.moveTo(x0, y0_8); cloudCtx.lineTo(x1, y1_8);
+      cloudCtx.lineTo(x1, y1_21); cloudCtx.lineTo(x0, y0_21);
+      cloudCtx.closePath(); cloudCtx.fill();
     }
   }
 
   function initChart() {
     const container = document.getElementById("chart");
-    if (chart) {
-      chart.remove();
-      chart = null;
-    }
+    if (chart) { chart.remove(); chart = null; }
     container.innerHTML = "";
     activePriceLines = [];
 
     chart = LightweightCharts.createChart(container, {
       width: container.clientWidth,
       height: container.clientHeight,
-      layout: { background: { color: "#0b0f19" }, textColor: "#d1d5db" },
-      grid: { vertLines: { color: "#1c2230" }, horzLines: { color: "#1c2230" } },
-      timeScale: { timeVisible: true, borderColor: "#1f2937", rightOffset: 6 },
-      rightPriceScale: {
-        borderColor: "#1f2937",
-        autoScale: true,
-        scaleMargins: { top: 0.06, bottom: 0.06 },
+      layout: {
+        background: { color: "#0b0f19" },
+        textColor: "rgba(203, 213, 225, 0.85)",
+        fontSize: 10, // تصغير أرقام المحور السعري والزمني ليكون مريحاً للعين
       },
+      grid: { vertLines: { color: "rgba(28, 34, 48, 0.7)" }, horzLines: { color: "rgba(28, 34, 48, 0.7)" } },
+      timeScale: { timeVisible: true, borderColor: "#1f2937", rightOffset: 6 },
+      rightPriceScale: { borderColor: "#1f2937", autoScale: true, scaleMargins: { top: 0.06, bottom: 0.06 } },
       crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
     });
 
     cloudCanvas = document.createElement("canvas");
     cloudCanvas.id = "cloudCanvas";
-    cloudCanvas.width = container.clientWidth;
-    cloudCanvas.height = container.clientHeight;
+    cloudCanvas.width = container.clientWidth; cloudCanvas.height = container.clientHeight;
     container.appendChild(cloudCanvas);
     cloudCtx = cloudCanvas.getContext("2d");
 
     drawCanvas = document.createElement("canvas");
     drawCanvas.id = "drawCanvas";
-    drawCanvas.width = container.clientWidth;
-    drawCanvas.height = container.clientHeight;
+    drawCanvas.width = container.clientWidth; drawCanvas.height = container.clientHeight;
     drawCanvas.style.pointerEvents = activeDrawTool ? "auto" : "none";
     container.appendChild(drawCanvas);
     drawCtx = drawCanvas.getContext("2d");
@@ -1285,40 +1067,19 @@
     renderDrawings();
 
     candleSeries = chart.addCandlestickSeries({
-      upColor: "#22c55e",
-      downColor: "#ef4444",
-      borderVisible: false,
-      wickUpColor: "#22c55e",
-      wickDownColor: "#ef4444",
-      lastValueVisible: true,
-      priceLineVisible: true,
+      upColor: "#22c55e", downColor: "#ef4444", borderVisible: false,
+      wickUpColor: "#22c55e", wickDownColor: "#ef4444",
+      lastValueVisible: true, priceLineVisible: true,
     });
 
-    ema8Series = chart.addLineSeries({
-      color: "rgba(34, 197, 94, 0.75)", lineWidth: 1, priceLineVisible: false, lastValueVisible: false
-    });
-    ema21Series = chart.addLineSeries({
-      color: "rgba(239, 68, 68, 0.75)", lineWidth: 1, priceLineVisible: false, lastValueVisible: false
-    });
+    ema8Series = chart.addLineSeries({ color: "rgba(34, 197, 94, 0.55)", lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
+    ema21Series = chart.addLineSeries({ color: "rgba(239, 68, 68, 0.55)", lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
 
-    // توحيد ألوان المتوسطات 50 و 100 و 200 باللون البنفسجي
-    ema50Series = chart.addLineSeries({
-      color: "#a855f7", lineWidth: 1.5, lineVisible: false, priceLineVisible: false,
-      lastValueVisible: !USE_LEFT_LABELS, title: "50"
-    });
-    ema100Series = chart.addLineSeries({
-      color: "#a855f7", lineWidth: 1.5, lineVisible: false, priceLineVisible: false,
-      lastValueVisible: !USE_LEFT_LABELS, title: "100"
-    });
-    ema200Series = chart.addLineSeries({
-      color: "#a855f7", lineWidth: 1.6, lineVisible: false, priceLineVisible: false,
-      lastValueVisible: !USE_LEFT_LABELS, title: "200"
-    });
-    vwapSeries = chart.addLineSeries({
-      color: "#38bdf8", lineWidth: 1.5, lineStyle: LightweightCharts.LineStyle.Dashed,
-      lineVisible: false, priceLineVisible: false,
-      lastValueVisible: !USE_LEFT_LABELS, title: "VWAP"
-    });
+    // المتوسطات بألوان بنفسجية شفافة ومريحة للعين
+    ema50Series = chart.addLineSeries({ color: "rgba(168, 85, 247, 0.65)", lineWidth: 1.2, lineVisible: false, priceLineVisible: false, lastValueVisible: !USE_LEFT_LABELS, title: "50" });
+    ema100Series = chart.addLineSeries({ color: "rgba(168, 85, 247, 0.65)", lineWidth: 1.2, lineVisible: false, priceLineVisible: false, lastValueVisible: !USE_LEFT_LABELS, title: "100" });
+    ema200Series = chart.addLineSeries({ color: "rgba(168, 85, 247, 0.65)", lineWidth: 1.3, lineVisible: false, priceLineVisible: false, lastValueVisible: !USE_LEFT_LABELS, title: "200" });
+    vwapSeries = chart.addLineSeries({ color: "rgba(56, 189, 248, 0.65)", lineWidth: 1.2, lineStyle: LightweightCharts.LineStyle.Dashed, lineVisible: false, priceLineVisible: false, lastValueVisible: !USE_LEFT_LABELS, title: "VWAP" });
 
     chart.timeScale().subscribeVisibleTimeRangeChange(() => { drawCloud(); renderDrawings(); });
     chart.timeScale().subscribeVisibleLogicalRangeChange(() => { drawCloud(); renderDrawings(); });
@@ -1326,23 +1087,17 @@
 
   function clearPriceLines() {
     if (!candleSeries) return;
-    activePriceLines.forEach(ln => {
-      try { candleSeries.removePriceLine(ln); } catch (_) {}
-    });
+    activePriceLines.forEach(ln => { try { candleSeries.removePriceLine(ln); } catch (_) {} });
     activePriceLines = [];
   }
 
   function addLevelLine(price, titleText, color, lineStyle = 0, lineWidth = 1) {
     if (!candleSeries || price === null || price === undefined || isNaN(price)) return;
     const p = Number(price);
-    const formattedPrice = p.toFixed(2);
     const ln = candleSeries.createPriceLine({
-      price: p,
-      color: color,
-      lineWidth: lineWidth,
-      lineStyle: lineStyle,
+      price: p, color, lineWidth, lineStyle,
       axisLabelVisible: !USE_LEFT_LABELS,
-      title: USE_LEFT_LABELS ? `${titleText} ${formattedPrice}` : titleText,
+      title: USE_LEFT_LABELS ? `${titleText} ${p.toFixed(2)}` : titleText,
     });
     activePriceLines.push(ln);
   }
@@ -1369,14 +1124,11 @@
       const el = document.getElementById(id);
       if (!el) return;
       if (!item || item.price === null || item.price === undefined) {
-        el.className = "tp-pill na";
-        el.innerText = `${label}: --`;
+        el.className = "tp-pill na"; el.innerText = `${label}: --`;
       } else if (item.pos) {
-        el.className = "tp-pill pos";
-        el.innerText = `${label}: ${fmtPrice(item.price, currentTicker)} ✅`;
+        el.className = "tp-pill pos"; el.innerText = `${label}: ${fmtPrice(item.price, currentTicker)} ✅`;
       } else {
-        el.className = "tp-pill neg";
-        el.innerText = `${label}: ${fmtPrice(item.price, currentTicker)} ❌`;
+        el.className = "tp-pill neg"; el.innerText = `${label}: ${fmtPrice(item.price, currentTicker)} ❌`;
       }
     });
   }
@@ -1384,91 +1136,63 @@
   function calcEMA(candles, period) {
     if (!candles || candles.length === 0) return [];
     const k = 2 / (period + 1);
-    const out = [];
-    let ema = candles[0].close;
+    const out = []; let ema = candles[0].close;
     for (let i = 0; i < candles.length; i++) {
       ema = candles[i].close * k + ema * (1 - k);
-      if (i >= period - 1) {
-        out.push({ time: candles[i].time, value: Number(ema.toFixed(4)) });
-      }
+      if (i >= period - 1) out.push({ time: candles[i].time, value: Number(ema.toFixed(4)) });
     }
     return out;
   }
 
   function calcVWAP(candles) {
-    const hasVol = candles.some(c => Number(c.volume || 0) > 0);
-    if (!hasVol) return [];
-    let cumPV = 0;
-    let cumV = 0;
-    const out = [];
+    if (!candles.some(c => Number(c.volume || 0) > 0)) return [];
+    let cumPV = 0, cumV = 0; const out = [];
     for (let i = 0; i < candles.length; i++) {
-      const c = candles[i];
-      const v = Number(c.volume || 0);
-      const hlc3 = (c.high + c.low + c.close) / 3;
-      cumPV += hlc3 * v;
-      cumV += v;
-      if (cumV > 0) {
-        out.push({ time: c.time, value: Number((cumPV / cumV).toFixed(4)) });
-      }
+      const c = candles[i], v = Number(c.volume || 0);
+      cumPV += ((c.high + c.low + c.close) / 3) * v; cumV += v;
+      if (cumV > 0) out.push({ time: c.time, value: Number((cumPV / cumV).toFixed(4)) });
     }
     return out;
   }
 
   function calcATR(candles, period = 14) {
     if (candles.length < 2) return 0;
-    let trs = [];
+    const trs = [];
     for (let i = 1; i < candles.length; i++) {
-      const h = candles[i].high;
-      const l = candles[i].low;
-      const pc = candles[i - 1].close;
+      const h = candles[i].high, l = candles[i].low, pc = candles[i - 1].close;
       trs.push(Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc)));
     }
     const slice = trs.slice(-period);
     return slice.reduce((a, b) => a + b, 0) / slice.length;
   }
 
-  // 1. تحويل الشموع إلى Heikin Ashi للعرض على الشارت
   function toHeikinAshi(candles) {
     if (!candles || !candles.length) return [];
     const ha = [];
     for (let i = 0; i < candles.length; i++) {
       const c = candles[i];
       const haClose = (c.open + c.high + c.low + c.close) / 4;
-      const haOpen = i === 0
-        ? (c.open + c.close) / 2
-        : (ha[i - 1].open + ha[i - 1].close) / 2;
-      const haHigh = Math.max(c.high, haOpen, haClose);
-      const haLow = Math.min(c.low, haOpen, haClose);
+      const haOpen = i === 0 ? (c.open + c.close) / 2 : (ha[i - 1].open + ha[i - 1].close) / 2;
       ha.push({
-        time: c.time,
-        open: Number(haOpen.toFixed(4)),
-        high: Number(haHigh.toFixed(4)),
-        low: Number(haLow.toFixed(4)),
-        close: Number(haClose.toFixed(4)),
-        volume: c.volume,
+        time: c.time, open: Number(haOpen.toFixed(4)),
+        high: Number(Math.max(c.high, haOpen, haClose).toFixed(4)),
+        low: Number(Math.min(c.low, haOpen, haClose).toFixed(4)),
+        close: Number(haClose.toFixed(4)), volume: c.volume,
       });
     }
     return ha;
   }
 
-  // 2. تلوين شمعة السيولة العالية بالأزرق الكامل
   function styleBlackLiquidityCandles(candles) {
-    const hasVol = candles.some(c => Number(c.volume || 0) > 0);
-    if (!hasVol) return { styled: candles, lastIsBlack: false };
+    if (!candles.some(c => Number(c.volume || 0) > 0)) return { styled: candles, lastIsBlack: false };
     let lastIsBlack = false;
     const styled = candles.map((c, i) => {
       if (i < 20) return c;
       let sum = 0;
       for (let j = i - 20; j < i; j++) sum += Number(candles[j].volume || 0);
-      const avgVol = sum / 20;
-      if (avgVol > 0 && Number(c.volume || 0) > avgVol * 2.0) {
+      if (sum / 20 > 0 && Number(c.volume || 0) > (sum / 20) * 2.0) {
         if (i >= candles.length - 2) lastIsBlack = true;
-        return {
-          ...c,
-          color: "#2563eb",
-          borderColor: "#3b82f6",
-          wickColor: "#60a5fa",
-        };
+        return { ...c, color: "#2563eb", borderColor: "#3b82f6", wickColor: "#60a5fa" };
       }
       return c;
     });
@@ -1482,15 +1206,11 @@
     const lastClose = Number(candles[candles.length - 1].close);
     const atr = calcATR(candles, 14) || lastClose * 0.015;
 
-    const ema8 = calcEMA(candles, 8);
-    const ema21 = calcEMA(candles, 21);
-    const ema50 = calcEMA(candles, 50);
-    const ema100 = calcEMA(candles, 100);
-    const ema200 = calcEMA(candles, 200);
-    const vwap = calcVWAP(candles);
+    const ema8 = calcEMA(candles, 8), ema21 = calcEMA(candles, 21);
+    const ema50 = calcEMA(candles, 50), ema100 = calcEMA(candles, 100);
+    const ema200 = calcEMA(candles, 200), vwap = calcVWAP(candles);
 
-    lastEma8Data = ema8;
-    lastEma21Data = ema21;
+    lastEma8Data = ema8; lastEma21Data = ema21;
 
     if (ema8Series) ema8Series.setData(ema8);
     if (ema21Series) ema21Series.setData(ema21);
@@ -1503,18 +1223,13 @@
     const lastE100 = ema100.length ? ema100[ema100.length - 1].value : null;
     const lastVwap = vwap.length ? vwap[vwap.length - 1].value : null;
 
-    const haCandles = toHeikinAshi(candles);
-    const { styled, lastIsBlack } = styleBlackLiquidityCandles(haCandles);
+    const { styled, lastIsBlack } = styleBlackLiquidityCandles(toHeikinAshi(candles));
     candleSeries.setData(styled);
 
-    const swingLookback = candles.slice(-25);
-    const swingLow = Math.min(...swingLookback.map(c => c.low));
-    const hasStruct = swingLow < lastClose * 0.985;
-    const finalStop = hasStruct ? Number((swingLow * 0.995).toFixed(2)) : Number((lastClose - atr * 1.5).toFixed(2));
-
+    const swingLow = Math.min(...candles.slice(-25).map(c => c.low));
+    const finalStop = swingLow < lastClose * 0.985 ? Number((swingLow * 0.995).toFixed(2)) : Number((lastClose - atr * 1.5).toFixed(2));
     const trailBars = currentTF === "1m" ? 3 : 6;
-    const recentTrail = candles.slice(-trailBars);
-    const liveStop = Number((Math.min(...recentTrail.map(c => c.low)) - atr * 0.25).toFixed(2));
+    const liveStop = Number((Math.min(...candles.slice(-trailBars).map(c => c.low)) - atr * 0.25).toFixed(2));
 
     const stepMult = currentTF === "1mo" ? 1.6 : (currentTF === "1wk" ? 1.4 : (currentTF === "1d" ? 0.9 : 1.5));
     const step = atr * stepMult;
@@ -1524,19 +1239,16 @@
 
     clearPriceLines();
 
-    (data.resistances || []).forEach((r, i) => {
-      addLevelLine(r, `R${i + 1}`, "#ef4444", 2, 1);
-    });
-    (data.supports || []).forEach((s, i) => {
-      addLevelLine(s, `S${i + 1}`, "#22c55e", 2, 1);
-    });
+    // ألوان شفافة ومريحة للعين لخطوط المستويات
+    (data.resistances || []).forEach((r, i) => addLevelLine(r, `R${i + 1}`, "rgba(239, 68, 68, 0.55)", 2, 1));
+    (data.supports || []).forEach((s, i) => addLevelLine(s, `S${i + 1}`, "rgba(34, 197, 94, 0.55)", 2, 1));
 
-    addLevelLine(finalStop, "وقف أساسي", "#dc2626", 0, 2);
-    addLevelLine(liveStop, "وقف متحرك", "#ff6d00", 1, 2);
+    addLevelLine(finalStop, "وقف أساسي", "rgba(220, 38, 38, 0.65)", 0, 1.5);
+    addLevelLine(liveStop, "وقف متحرك", "rgba(249, 115, 22, 0.65)", 1, 1.5);
 
     [tp1, tp2, tp3].forEach((lvl, idx) => {
       const broken = lastClose > lvl;
-      addLevelLine(lvl, broken ? `دعم ${idx + 1}` : `TP${idx + 1}`, broken ? "#089981" : "#22c55e", idx === 2 ? 3 : 2, 1);
+      addLevelLine(lvl, broken ? `دعم ${idx + 1}` : `TP${idx + 1}`, broken ? "rgba(8, 153, 129, 0.58)" : "rgba(34, 197, 94, 0.52)", idx === 2 ? 3 : 2, 1);
     });
 
     let score = 0;
@@ -1549,13 +1261,8 @@
     if (lastIsBlack) score += 1;
 
     const confEl = document.getElementById("confBadge");
-    if (score >= 5) {
-      confEl.className = "badge ok";
-      confEl.innerText = `ENTRY ✅ (${score}/9)`;
-    } else {
-      confEl.className = "badge wait";
-      confEl.innerText = `انتظار (${score}/9)`;
-    }
+    if (score >= 5) { confEl.className = "badge ok"; confEl.innerText = `ENTRY ✅ (${score}/9)`; }
+    else { confEl.className = "badge wait"; confEl.innerText = `انتظار (${score}/9)`; }
 
     updateTriplePowerUI(data.triple_power);
     requestAnimationFrame(() => { drawCloud(); renderDrawings(); });
@@ -1565,8 +1272,7 @@
     if (chart) {
       const container = document.getElementById("chart");
       chart.applyOptions({ width: container.clientWidth, height: container.clientHeight });
-      drawCloud();
-      renderDrawings();
+      drawCloud(); renderDrawings();
     }
   });
 
@@ -1582,10 +1288,7 @@
       const res = await fetch(`/api/scanner?signal=${signal}${limitParam}`);
       const data = await res.json();
       listEl.innerHTML = "";
-      if (!data.stocks || !data.stocks.length) {
-        listEl.innerHTML = "لا توجد بيانات متاحة حالياً";
-        return;
-      }
+      if (!data.stocks || !data.stocks.length) { listEl.innerHTML = "لا توجد بيانات متاحة حالياً"; return; }
       data.stocks.forEach(s => {
         const isNeg = String(s.change).startsWith("-");
         const div = document.createElement("div");
@@ -1594,15 +1297,13 @@
         div.innerHTML = `
           <div>
             <div class="sym">${s.ticker}</div>
-            <div style="font-size:12px; color:#9ca3af;">${fmtPrice(s.price, s.ticker)}</div>
+            <div class="price-sub">${fmtPrice(s.price, s.ticker)}</div>
           </div>
           <div class="chg ${isNeg ? 'neg' : ''}">${s.change}</div>
         `;
         listEl.appendChild(div);
       });
-    } catch (e) {
-      listEl.innerHTML = "تعذر الاتصال بالسيرفر";
-    }
+    } catch (e) { listEl.innerHTML = "تعذر الاتصال بالسيرفر"; }
   }
 
   async function selectTicker(ticker) {
@@ -1612,44 +1313,31 @@
     loadDrawingsFromStorage(currentTicker);
     document.getElementById("activeTicker").innerText = currentTicker;
     const priceEl = document.getElementById("livePrice");
-    priceEl.className = "badge";
-    priceEl.innerText = "--";
+    priceEl.className = "badge"; priceEl.innerText = "--";
     document.getElementById("rsiBadge").innerText = "RSI: --";
     updateTriplePowerUI(null);
-    loadCandles();
-    loadDetails();
-    startLiveUpdates();
+    loadCandles(); loadDetails(); startLiveUpdates();
   }
 
   function changeTF(tf, btn) {
     currentTF = tf;
     document.querySelectorAll(".tf-buttons button").forEach(b => b.classList.remove("active"));
     btn.classList.add("active");
-    loadCandles();
-    startLiveUpdates();
+    loadCandles(); startLiveUpdates();
   }
 
   async function loadCandles() {
-    const requestedTicker = currentTicker;
-    const requestedTF = currentTF;
-
+    const requestedTicker = currentTicker, requestedTF = currentTF;
     try {
       const res = await fetch(`/api/candles/${requestedTicker}?tf=${requestedTF}`);
       const data = await res.json();
-
       if (data.error || requestedTicker !== currentTicker || requestedTF !== currentTF) return;
-
-      initChart();
-      applyPlanProOverlay(data);
-
+      initChart(); applyPlanProOverlay(data);
       updateLivePriceBadge(data.close, data.live_tag);
       document.getElementById("rsiBadge").innerText = `RSI: ${data.rsi}`;
-
       chart.timeScale().fitContent();
       setTimeout(() => { drawCloud(); renderDrawings(); }, 80);
-    } catch (e) {
-      console.log("Candles load error:", e);
-    }
+    } catch (e) { console.log("Candles load error:", e); }
   }
 
   async function loadDetails() {
@@ -1661,52 +1349,34 @@
       const res = await fetch(`/api/stock/${requestedTicker}`);
       const data = await res.json();
       if (requestedTicker !== currentTicker) return;
-
       const newsBox = document.getElementById("newsBox");
-      if (data.news_url) {
-        newsBox.innerHTML = `<a href="${data.news_url}" target="_blank" rel="noopener" style="color:#60a5fa; text-decoration:underline;">${data.news} ↗</a>`;
-      } else {
-        newsBox.innerText = data.news || "لا توجد أخبار عاجلة حالياً.";
-      }
-
+      newsBox.innerHTML = data.news_url
+        ? `<a href="${data.news_url}" target="_blank" rel="noopener" style="color:#93c5fd; text-decoration:underline;">${data.news} ↗</a>`
+        : (data.news || "لا توجد أخبار عاجلة حالياً.");
       if (data.short_line || data.splits_line) {
         document.getElementById("extraBox").innerHTML = `${data.short_line || ""}<br>${(data.splits_line || "").replace(/\n/g, "<br>")}`;
       }
-
       const secBox = document.getElementById("secBox");
-      if (Array.isArray(data.sec_items) && data.sec_items.length) {
-        secBox.innerHTML = data.sec_items.map(it =>
-          it.url
-            ? `• <a href="${it.url}" target="_blank" rel="noopener" style="color:#fbbf24; text-decoration:underline;">${it.label} ↗</a>`
-            : `• ${it.label}`
-        ).join("<br>");
-      } else {
-        secBox.innerHTML = (data.sec_summary || "لا توجد إفصاحات حديثة.").replace(/\n/g, "<br>");
-      }
-    } catch (e) {
-      console.log("Details load error:", e);
-    }
+      secBox.innerHTML = (Array.isArray(data.sec_items) && data.sec_items.length)
+        ? data.sec_items.map(it => it.url ? `• <a href="${it.url}" target="_blank" rel="noopener" style="color:#fcd34d; text-decoration:underline;">${it.label} ↗</a>` : `• ${it.label}`).join("<br>")
+        : (data.sec_summary || "لا توجد إفصاحات حديثة.").replace(/\n/g, "<br>");
+    } catch (e) { console.log("Details load error:", e); }
   }
 
   function startLiveUpdates() {
     if (liveTimer) clearInterval(liveTimer);
     liveTimer = setInterval(async () => {
       if (!chart || !candleSeries) return;
-      const requestedTicker = currentTicker;
-      const requestedTF = currentTF;
+      const requestedTicker = currentTicker, requestedTF = currentTF;
       try {
         const res = await fetch(`/api/candles/${requestedTicker}?tf=${requestedTF}`);
         const data = await res.json();
         if (data.error || !data.candles || !data.candles.length) return;
         if (requestedTicker !== currentTicker || requestedTF !== currentTF) return;
-
         applyPlanProOverlay(data);
-
         updateLivePriceBadge(data.close, data.live_tag);
         document.getElementById("rsiBadge").innerText = `RSI: ${data.rsi}`;
-      } catch (e) {
-        console.log("Live update error:", e);
-      }
+      } catch (e) { console.log("Live update error:", e); }
     }, 5000);
   }
 
